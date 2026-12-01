@@ -545,5 +545,72 @@ export interface UpdateTenantSettingsRequest {
   expectedVersion: number;
 }
 
+// =============================================================================
+// Stage 4C — Organization Branding & Asset Management Contracts
+// =============================================================================
+
+export type TenantBrandingThemeMode = 'LIGHT' | 'DARK' | 'SYSTEM';
+
+export type TenantBrandingAssetKind = 'LOGO_LIGHT' | 'LOGO_DARK' | 'FAVICON';
+
+export type TenantBrandingAssetStatus = 'ACTIVE' | 'SUPERSEDED' | 'DELETED';
+
+export interface TenantBrandingAssetSummary {
+  id: string;
+  assetKind: TenantBrandingAssetKind;
+  originalFilename: string;
+  mimeType: string;
+  byteSize: number;
+  sha256Checksum: string;
+  widthPx: number;
+  heightPx: number;
+  contentUrl: string;
+  createdAt: string;
+}
+
+export interface TenantBrandingAssetPayload extends TenantBrandingAssetSummary {
+  tenantId: string;
+}
+
+export interface TenantBrandingSettingsPayload {
+  tenantId: string;
+  brandDisplayName: string | null;
+  tagline: string | null;
+  primaryColorHex: string;
+  accentColorHex: string;
+  themeMode: TenantBrandingThemeMode;
+  logoLight: TenantBrandingAssetSummary | null;
+  logoDark: TenantBrandingAssetSummary | null;
+  favicon: TenantBrandingAssetSummary | null;
+  supportEmail: string | null;
+  supportUrl: string | null;
+  emailFooterText: string | null;
+  version: number;
+  createdAt?: string;
+  updatedAt: string;
+}
+
+export interface UpdateTenantBrandingPayload {
+  brandDisplayName?: string | null;
+  tagline?: string | null;
+  primaryColorHex: string;
+  accentColorHex: string;
+  themeMode: TenantBrandingThemeMode;
+  logoLightAssetId?: string | null;
+  logoDarkAssetId?: string | null;
+  faviconAssetId?: string | null;
+  supportEmail?: string | null;
+  supportUrl?: string | null;
+  emailFooterText?: string | null;
+  expectedVersion: number;
+}
+
+export interface DeleteBrandingAssetResponsePayload {
+  deleted: true;
+  assetId: string;
+  assetKind: TenantBrandingAssetKind;
+}
+
+
 
 

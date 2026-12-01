@@ -19,6 +19,7 @@
     "test": "npm run test:unit && npm run test:integration"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1179.0",
     "@ft360/shared-types": "*",
     "@nestjs/bullmq": "^11.0.1",
     "@nestjs/common": "^11.0.11",
@@ -34,12 +35,14 @@
     "ioredis": "^5.6.0",
     "pg": "^8.13.3",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.2"
+    "rxjs": "^7.8.2",
+    "sharp": "^0.35.5"
   },
   "devDependencies": {
     "@nestjs/testing": "^11.0.11",
     "@types/express": "^5.0.0",
     "@types/jest": "^29.5.14",
+    "@types/multer": "^2.3.0",
     "@types/node": "^22.13.9",
     "@types/pg": "^8.11.11",
     "@types/supertest": "^6.0.2",

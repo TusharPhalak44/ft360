@@ -784,6 +784,8 @@ describe('Phase 4 Stage 4B Unit Suite — Tenant Registration Backend', () => {
         NODE_ENV: 'production',
         COOKIE_SECURE: 'true',
         AUTH_JWT_SECRET: 'a'.repeat(32),
+        AWS_S3_BUCKET: 'ft360-prod-bucket',
+        AWS_REGION: 'us-east-1',
       });
       expect(prodConfig.tenantSelfRegistrationEnabled).toBe(false);
     });
@@ -803,6 +805,8 @@ describe('Phase 4 Stage 4B Unit Suite — Tenant Registration Backend', () => {
         COOKIE_SECURE: 'true',
         AUTH_JWT_SECRET: 'a'.repeat(32),
         TENANT_SELF_REGISTRATION_ENABLED: 'true',
+        AWS_S3_BUCKET: 'ft360-prod-bucket',
+        AWS_REGION: 'us-east-1',
       });
       expect(prodConfig.tenantSelfRegistrationEnabled).toBe(true);
     });
