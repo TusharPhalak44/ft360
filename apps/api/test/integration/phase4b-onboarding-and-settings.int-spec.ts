@@ -476,7 +476,7 @@ describe('Phase 4 Stage 4B-API-02: Onboarding, Profile & Settings Integration Su
           organizationType: 'COMPANY',
           industry: 'LOGISTICS',
           countryCode: 'US',
-          companySizeBand: '51-200',
+          companySizeBand: '51_200',
           registrationNumber: 'REG-ALPHA-001',
           websiteUrl: 'https://alpha-logistics.test',
           primaryContactName: 'John Alpha',
@@ -493,7 +493,7 @@ describe('Phase 4 Stage 4B-API-02: Onboarding, Profile & Settings Integration Su
       expect(body.success).toBe(true);
       expect(body.data.displayName).toBe('Alpha Global Logistics');
       expect(body.data.legalName).toBe('Alpha Global Logistics Inc');
-      expect(body.data.companySizeBand).toBe('51-200');
+      expect(body.data.companySizeBand).toBe('51_200');
       expect(body.data.registrationNumber).toBe('REG-ALPHA-001');
       expect(body.data.version).toBe(2);
 

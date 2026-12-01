@@ -1,4 +1,7 @@
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Pool } from 'pg';
@@ -9,11 +12,14 @@ import type {
   TenantBrandingAssetPayload,
   TenantBrandingSettingsPayload,
   TenantEntity,
+  TenantRegistrationResponsePayload,
   UserEntity,
 } from '@ft360/shared-types';
 import { AppModule } from '../../src/app.module';
 import { configureNestApp } from '../../src/bootstrap';
+import { RedisService } from '../../src/cache/redis.service';
 import { APP_CONFIG, loadAppConfig, type AppEnvConfig } from '../../src/config/env.config';
+import { SqlMigrationRunner } from '../../src/database/migrations/migration-runner';
 import { TokenService } from '../../src/modules/auth/token.service';
 
 function randomSha256Hex(): string {
@@ -25,8 +31,12 @@ describe('Phase 4 Stage 4C-API-01B: Organization Branding & Asset Management Int
   let config: AppEnvConfig;
   let migratorPool: Pool;
   let tokenService: TokenService;
+  let redisService: RedisService;
+  let tempStorageRoot: string;
+
   let ownerUser: UserEntity;
   let ownerToken: string;
+  let secondUser: UserEntity;
   let tenantAlpha: TenantEntity;
   let tenantBeta: TenantEntity;
   let tenantBetaToken: string;
@@ -34,15 +44,88 @@ describe('Phase 4 Stage 4C-API-01B: Organization Branding & Asset Management Int
   let validPngLogoBuffer: Buffer;
   let validPngFaviconBuffer: Buffer;
 
+  interface RedisTestClient {
+    status: string;
+    keys(pattern: string): Promise<string[]>;
+    del(...keys: string[]): Promise<number>;
+    once(event: string, listener: (...args: unknown[]) => void): void;
+    removeListener(event: string, listener: (...args: unknown[]) => void): void;
+  }
+
+  async function waitForRedisReady(client: RedisTestClient): Promise<void> {
+    if (client.status === 'ready') return;
+    await new Promise<void>((resolve, reject) => {
+      if (client.status === 'ready') return resolve();
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(
+          new Error(
+            `Redis client failed to reach ready state within 5s (current status: ${client.status})`,
+          ),
+        );
+      }, 5000);
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = (err: unknown) => {
+        cleanup();
+        reject(err);
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        client.removeListener('ready', onReady);
+        client.removeListener('error', onError);
+      };
+      client.once('ready', onReady);
+      client.once('error', onError);
+    });
+  }
+
+  async function cleanRedisTestKeys(): Promise<void> {
+    if (!redisService) return;
+    const client = (redisService as unknown as { client: RedisTestClient }).client;
+    if (!client || client.status === 'end' || client.status === 'close') return;
+    if (client.status !== 'ready') {
+      await waitForRedisReady(client);
+    }
+    const rlKeys = await client.keys('auth:rl_*');
+    if (rlKeys.length > 0) {
+      await client.del(...rlKeys);
+    }
+    if (tenantAlpha?.id) {
+      const alphaKeys = await client.keys(`t:${tenantAlpha.id}:*`);
+      if (alphaKeys.length > 0) {
+        await client.del(...alphaKeys);
+      }
+    }
+    if (tenantBeta?.id) {
+      const betaKeys = await client.keys(`t:${tenantBeta.id}:*`);
+      if (betaKeys.length > 0) {
+        await client.del(...betaKeys);
+      }
+    }
+  }
+
   beforeAll(async () => {
     config = loadAppConfig({
       ...process.env,
       NODE_ENV: 'test',
     });
 
+    const runner = new SqlMigrationRunner(config.database.migratorUrl);
+    try {
+      await runner.migrateUp();
+    } finally {
+      await runner.close();
+    }
+
     migratorPool = new Pool({
       connectionString: config.database.migratorUrl,
+      max: 2,
     });
+
+    tempStorageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ft360-p4c-branding-'));
 
     validPngLogoBuffer = await sharp({
       create: {
@@ -70,7 +153,27 @@ describe('Phase 4 Stage 4C-API-01B: Organization Branding & Asset Management Int
       imports: [AppModule],
     })
       .overrideProvider(APP_CONFIG)
-      .useValue(config)
+      .useValue({
+        ...config,
+        tenantSelfRegistrationEnabled: true,
+        database: { ...config.database, poolMin: 1, poolMax: 6 },
+        storage: {
+          driver: 'local',
+          localRoot: tempStorageRoot,
+        },
+        auth: {
+          ...config.auth,
+          argon2MemoryCostKiB: 19456,
+          argon2TimeCost: 2,
+          argon2Parallelism: 2,
+          devOutboxEnabled: true,
+          mail: {
+            ...config.auth.mail,
+            provider: 'sandbox',
+            pollIntervalMs: 0,
+          },
+        },
+      })
       .compile();
 
     app = moduleRef.createNestApplication();
@@ -78,59 +181,122 @@ describe('Phase 4 Stage 4C-API-01B: Organization Branding & Asset Management Int
     await app.init();
 
     tokenService = moduleRef.get(TokenService);
+    redisService = moduleRef.get(RedisService);
+    await cleanRedisTestKeys();
 
-    // Setup Test Fixtures (Tenants & Users)
+    // Clean any leftover fixtures prior to seeding
     await cleanFixtures(migratorPool);
 
-    const userRes = await migratorPool.query<UserEntity>(
-      `INSERT INTO public.users (email, password_hash, email_verified, status)
-       VALUES ('owner@p4c-branding.test', 'hashed_pass_placeholder', true, 'ACTIVE')
+    // 1. Seed verified ACTIVE users matching canonical public.users schema (full_name required)
+    const user1Res = await migratorPool.query<UserEntity>(
+      `INSERT INTO public.users (
+         email, password_hash, full_name, status, email_verified, created_at, updated_at
+       )
+       VALUES (
+         'owner@p4c-branding.test',
+         '$argon2id$v=19$m=19456,t=2,p=2$mockhash$mockhash',
+         'Branding Owner Alpha',
+         'ACTIVE',
+         TRUE,
+         NOW(),
+         NOW()
+       )
        RETURNING *`,
     );
-    ownerUser = userRes.rows[0];
+    ownerUser = user1Res.rows[0];
 
-    const t1Res = await migratorPool.query<TenantEntity>(
-      `INSERT INTO public.tenants (name, slug, state)
-       VALUES ('Brand Tenant Alpha', 'p4c-brand-alpha', 'ACTIVE')
+    const user2Res = await migratorPool.query<UserEntity>(
+      `INSERT INTO public.users (
+         email, password_hash, full_name, status, email_verified, created_at, updated_at
+       )
+       VALUES (
+         'owner2@p4c-branding.test',
+         '$argon2id$v=19$m=19456,t=2,p=2$mockhash$mockhash',
+         'Branding Owner Beta',
+         'ACTIVE',
+         TRUE,
+         NOW(),
+         NOW()
+       )
        RETURNING *`,
     );
-    tenantAlpha = t1Res.rows[0];
+    secondUser = user2Res.rows[0];
 
-    const t2Res = await migratorPool.query<TenantEntity>(
-      `INSERT INTO public.tenants (name, slug, state)
-       VALUES ('Brand Tenant Beta', 'p4c-brand-beta', 'ACTIVE')
-       RETURNING *`,
+    // 2. Provision Tenant Alpha via Registration API so roles, permissions (including tenant:branding:*),
+    //    membership, and default settings are established identically to production
+    const { token: regTokenAlpha } = await createSessionAndToken(ownerUser.id);
+    const regResAlpha = await request(app.getHttpServer())
+      .post('/api/v1/tenants/register')
+      .set('Authorization', `Bearer ${regTokenAlpha}`)
+      .send({
+        displayName: 'Brand Tenant Alpha',
+        legalName: 'Brand Tenant Alpha LLC',
+        slug: 'p4c-brand-alpha',
+        organizationType: 'COMPANY',
+        industry: 'SAAS_TECHNOLOGY',
+        countryCode: 'US',
+        defaultTimezone: 'America/New_York',
+        defaultCurrency: 'USD',
+      })
+      .expect(201);
+
+    const regDataAlpha = (regResAlpha.body as ApiSuccessResponse<TenantRegistrationResponsePayload>)
+      .data;
+    tenantAlpha = regDataAlpha.tenant;
+
+    const sessionAlpha = await createSessionAndToken(
+      ownerUser.id,
+      tenantAlpha.id,
+      regDataAlpha.membership.id,
     );
-    tenantBeta = t2Res.rows[0];
-
-    // Memberships as OWNER
-    const m1Res = await migratorPool.query<{ id: string }>(
-      `INSERT INTO public.tenant_memberships (tenant_id, user_id, role, status)
-       VALUES ($1, $2, 'OWNER', 'ACTIVE') RETURNING id`,
-      [tenantAlpha.id, ownerUser.id],
-    );
-
-    const m2Res = await migratorPool.query<{ id: string }>(
-      `INSERT INTO public.tenant_memberships (tenant_id, user_id, role, status)
-       VALUES ($1, $2, 'OWNER', 'ACTIVE') RETURNING id`,
-      [tenantBeta.id, ownerUser.id],
-    );
-
-    // Assign tenant:branding:read and tenant:branding:manage to OWNER
-    const sessionAlpha = await createSessionAndToken(ownerUser.id, tenantAlpha.id, m1Res.rows[0].id);
     ownerToken = sessionAlpha.token;
 
-    const sessionBeta = await createSessionAndToken(ownerUser.id, tenantBeta.id, m2Res.rows[0].id);
+    // 3. Provision Tenant Beta for strict cross-tenant isolation testing
+    const { token: regTokenBeta } = await createSessionAndToken(secondUser.id);
+    const regResBeta = await request(app.getHttpServer())
+      .post('/api/v1/tenants/register')
+      .set('Authorization', `Bearer ${regTokenBeta}`)
+      .send({
+        displayName: 'Brand Tenant Beta',
+        legalName: 'Brand Tenant Beta LLC',
+        slug: 'p4c-brand-beta',
+        organizationType: 'COMPANY',
+        industry: 'HEALTHCARE',
+        countryCode: 'US',
+        defaultTimezone: 'UTC',
+        defaultCurrency: 'USD',
+      })
+      .expect(201);
+
+    const regDataBeta = (regResBeta.body as ApiSuccessResponse<TenantRegistrationResponsePayload>)
+      .data;
+    tenantBeta = regDataBeta.tenant;
+
+    const sessionBeta = await createSessionAndToken(
+      secondUser.id,
+      tenantBeta.id,
+      regDataBeta.membership.id,
+    );
     tenantBetaToken = sessionBeta.token;
   }, 45000);
 
   afterAll(async () => {
-    if (migratorPool) {
-      await cleanFixtures(migratorPool);
-      await migratorPool.end();
-    }
-    if (app) {
-      await app.close();
+    try {
+      await cleanRedisTestKeys();
+      if (migratorPool) {
+        await cleanFixtures(migratorPool);
+      }
+      if (app) {
+        await app.close();
+      }
+      if (migratorPool) {
+        await migratorPool.end();
+      }
+      if (tempStorageRoot && fs.existsSync(tempStorageRoot)) {
+        fs.rmSync(tempStorageRoot, { recursive: true, force: true });
+      }
+    } catch {
+      // Ignore teardown errors
     }
   });
 
@@ -140,6 +306,11 @@ describe('Phase 4 Stage 4C-API-01B: Organization Branding & Asset Management Int
        WHERE tenant_id IN (
          SELECT id FROM public.tenants WHERE slug LIKE 'p4c-brand-%'
        )`,
+    );
+    await pool.query(
+      `DELETE FROM public.auth_audit_logs
+       WHERE metadata->>'slug' LIKE 'p4c-brand-%'
+          OR actor_user_id IN (SELECT id FROM public.users WHERE email LIKE '%@p4c-branding.test')`,
     );
     await pool.query(
       `DELETE FROM public.tenant_branding_settings
@@ -155,8 +326,8 @@ describe('Phase 4 Stage 4C-API-01B: Organization Branding & Asset Management Int
 
   async function createSessionAndToken(
     userId: string,
-    tenantId: string,
-    membershipId: string,
+    tenantId: string | null = null,
+    membershipId: string | null = null,
   ): Promise<{ sessionId: string; token: string }> {
     const res = await migratorPool.query<{ id: string }>(
       `INSERT INTO public.auth_sessions (
@@ -361,6 +532,19 @@ describe('Phase 4 Stage 4C-API-01B: Organization Branding & Asset Management Int
 
       const settings = (getRes.body as ApiSuccessResponse<TenantBrandingSettingsPayload>).data;
       expect(settings.logoLight).toBeNull();
+
+      // Verify branding upload, update, and asset deletion audit events were persisted
+      const auditRes = await migratorPool.query<{ event_type: string }>(
+        `SELECT event_type
+         FROM public.tenant_audit_logs
+         WHERE tenant_id = $1::uuid
+         ORDER BY created_at ASC`,
+        [tenantAlpha.id],
+      );
+      const eventTypes = auditRes.rows.map((r) => r.event_type);
+      expect(eventTypes).toContain('TENANT_BRANDING_ASSET_UPLOADED');
+      expect(eventTypes).toContain('TENANT_BRANDING_UPDATED');
+      expect(eventTypes).toContain('TENANT_BRANDING_ASSET_DELETED');
     });
   });
 });
