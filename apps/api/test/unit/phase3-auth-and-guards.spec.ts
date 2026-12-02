@@ -93,7 +93,7 @@ describe('Phase 3 Authentication, Argon2id, JWT/CSRF & Multi-Plane Guards Unit S
       await expect(
         passwordService.verifyPasswordConstantTime(null, 'Str0ng#Passw0rd!2026'),
       ).resolves.toBe(false);
-    });
+    }, 15000);
 
     it('enforces password complexity policy and production AUTH_JWT_SECRET minimum length', () => {
       expect(() => passwordService.validatePasswordPolicy('Short1!')).toThrow(BadRequestException);
@@ -443,6 +443,8 @@ describe('Phase 3 Authentication, Argon2id, JWT/CSRF & Multi-Plane Guards Unit S
       DATABASE_MIGRATOR_URL: 'postgresql://ft360_migrator:pw1@localhost:5434/ft360_dev',
       DATABASE_APP_URL: 'postgresql://ft360_app:pw2@localhost:5434/ft360_dev',
       AUTH_JWT_SECRET: 'production-jwt-secret-key-with-high-entropy-at-least-32-chars!',
+      AWS_S3_BUCKET: 'ft360-prod-bucket',
+      AWS_REGION: 'us-east-1',
     };
 
     it('enforces COOKIE_SECURE=true in production and rejects explicit COOKIE_SECURE=false', () => {

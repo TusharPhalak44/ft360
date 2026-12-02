@@ -32,12 +32,27 @@ export interface AuthMailConfig {
   };
 }
 
+export type StorageDriverKind = 'local' | 's3';
+
+export interface StorageConfig {
+  driver: StorageDriverKind;
+  localRoot: string;
+  s3?: {
+    bucket: string;
+    region: string;
+    accessKeyId?: string;
+    secretAccessKey?: string;
+  };
+}
+
 export interface AppEnvConfig {
   nodeEnv: string;
   apiHost: string;
   apiPort: number;
   corsAllowedOrigins: string[];
   swaggerEnabled: boolean;
+  tenantSelfRegistrationEnabled: boolean;
+  storage: StorageConfig;
   database: {
     appUrl: string;
     migratorUrl: string;
@@ -322,6 +337,61 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppEnvConfi
   );
   const defaultPollMs = nodeEnv === 'test' ? 0 : 15000;
 
+  // Object storage configuration & provider validation
+  const rawStorageDriverInput = env.STORAGE_DRIVER?.trim().toLowerCase();
+  if (
+    rawStorageDriverInput !== undefined &&
+    rawStorageDriverInput !== '' &&
+    rawStorageDriverInput !== 'local' &&
+    rawStorageDriverInput !== 's3'
+  ) {
+    throw new Error(
+      `Invalid STORAGE_DRIVER "${env.STORAGE_DRIVER}": expected "local" or "s3".`,
+    );
+  }
+
+  if (nodeEnv === 'production' && rawStorageDriverInput === 'local') {
+    throw new Error(
+      'Security violation: STORAGE_DRIVER="local" is forbidden in production. S3 storage is mandatory in production.',
+    );
+  }
+
+  // In production, effective storage driver is strictly 's3' (never silently fallback to local storage).
+  // In development and test, defaults to 'local' if omitted.
+  const rawStorageDriver: StorageDriverKind =
+    nodeEnv === 'production' ? 's3' : (rawStorageDriverInput || 'local');
+
+  const storageLocalRoot = env.STORAGE_LOCAL_ROOT?.trim() || './storage';
+
+  let s3Config: StorageConfig['s3'] | undefined;
+  if (rawStorageDriver === 's3') {
+    const bucket = env.AWS_S3_BUCKET?.trim();
+    const region = env.AWS_REGION?.trim();
+    if (!bucket) {
+      throw new Error(
+        'Missing required environment variable: AWS_S3_BUCKET when in production or STORAGE_DRIVER="s3".',
+      );
+    }
+    if (!region) {
+      throw new Error(
+        'Missing required environment variable: AWS_REGION when in production or STORAGE_DRIVER="s3".',
+      );
+    }
+    s3Config = {
+      bucket,
+      region,
+      accessKeyId: env.AWS_ACCESS_KEY_ID?.trim() || undefined,
+      secretAccessKey: env.AWS_SECRET_ACCESS_KEY?.trim() || undefined,
+    };
+  } else if (env.AWS_S3_BUCKET?.trim() && env.AWS_REGION?.trim()) {
+    s3Config = {
+      bucket: env.AWS_S3_BUCKET.trim(),
+      region: env.AWS_REGION.trim(),
+      accessKeyId: env.AWS_ACCESS_KEY_ID?.trim() || undefined,
+      secretAccessKey: env.AWS_SECRET_ACCESS_KEY?.trim() || undefined,
+    };
+  }
+
   return {
     nodeEnv,
     apiHost: env.API_HOST?.trim() || '0.0.0.0',
@@ -331,6 +401,16 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppEnvConfi
       .map((s) => s.trim())
       .filter(Boolean),
     swaggerEnabled: parseStrictBoolean(env.SWAGGER_ENABLED, true, 'SWAGGER_ENABLED'),
+    tenantSelfRegistrationEnabled: parseStrictBoolean(
+      env.TENANT_SELF_REGISTRATION_ENABLED,
+      nodeEnv !== 'production',
+      'TENANT_SELF_REGISTRATION_ENABLED',
+    ),
+    storage: {
+      driver: rawStorageDriver,
+      localRoot: storageLocalRoot,
+      s3: s3Config,
+    },
     database: {
       appUrl,
       migratorUrl,

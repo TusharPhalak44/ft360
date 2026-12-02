@@ -87,7 +87,13 @@ export interface VerifiedTenantContext {
 
 export type UserStatus = 'PENDING' | 'ACTIVE' | 'SUSPENDED' | 'ARCHIVED';
 
-export type TenantStatus = 'PROVISIONING' | 'TRIAL' | 'ACTIVE' | 'SUSPENDED' | 'CANCELLED';
+export type TenantStatus =
+  | 'PROVISIONING'
+  | 'TRIAL'
+  | 'ACTIVE'
+  | 'SUSPENDED'
+  | 'DEACTIVATED'
+  | 'CANCELLED';
 
 export type MembershipType = 'INTERNAL' | 'CLIENT_PORTAL' | 'PARTNER';
 
@@ -120,6 +126,11 @@ export interface TenantEntity {
   defaultCurrency: string;
   activatedAt: string | null;
   suspendedAt: string | null;
+  deactivatedAt?: string | null;
+  cancelledAt?: string | null;
+  statusReason?: string | null;
+  onboardingCompletedAt?: string | null;
+  createdByUserId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -130,10 +141,14 @@ export interface TenantMembershipEntity {
   userId: string;
   membershipType: MembershipType;
   status: MembershipStatus;
+  isPrimaryOwner?: boolean;
   jobTitle: string | null;
   employeeCode: string | null;
   invitedByUserId: string | null;
   joinedAt: string | null;
+  suspendedAt?: string | null;
+  revokedAt?: string | null;
+  statusReason?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -286,5 +301,316 @@ export interface PlatformAuthOverviewPayload {
     activeSessions: number;
   };
 }
+
+// =============================================================================
+// Phase 4 (Stage 4A) – Tenant Domain Governance & State-Diff Audit Contracts
+// =============================================================================
+
+export type TenantAuditOutcome = 'SUCCESS' | 'FAILURE' | 'DENIED';
+
+export type TenantAuditActorPlane = 'TENANT' | 'PLATFORM' | 'USER_ONBOARDING';
+
+export type TenantAuditResourceType =
+  | 'TENANT'
+  | 'ONBOARDING'
+  | 'PROFILE'
+  | 'SETTINGS'
+  | 'BRANDING'
+  | 'INVITATION'
+  | 'MEMBERSHIP'
+  | 'ROLE_ASSIGNMENT';
+
+export interface TenantAuditLogEntry {
+  id: string;
+  tenantId: string;
+  eventType: string;
+  resourceType: TenantAuditResourceType;
+  resourceId: string | null;
+  outcome: TenantAuditOutcome;
+  actorPlane: TenantAuditActorPlane;
+  actorUserId: string | null;
+  actorMembershipId: string | null;
+  reason: string | null;
+  beforeState: Record<string, unknown> | null;
+  afterState: Record<string, unknown> | null;
+  metadata: Record<string, unknown>;
+  correlationId: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: string;
+}
+
+export interface TenantAuditLogPagePayload {
+  items: TenantAuditLogEntry[];
+  nextCursor: string | null;
+}
+
+// =============================================================================
+// Phase 4 (Stage 4B) – Tenant Registration & Onboarding Contracts
+// =============================================================================
+
+export type OrganizationType =
+  | 'COMPANY'
+  | 'AGENCY'
+  | 'ENTERPRISE'
+  | 'NONPROFIT'
+  | 'GOVERNMENT'
+  | 'SOLE_PROPRIETORSHIP'
+  | 'PARTNERSHIP'
+  | 'OTHER';
+
+export type IndustryCode =
+  | 'SAAS_TECHNOLOGY'
+  | 'MARKETING_AGENCY'
+  | 'FINANCE_FINTECH'
+  | 'HEALTHCARE'
+  | 'ECOMMERCE_RETAIL'
+  | 'REAL_ESTATE'
+  | 'EDUCATION'
+  | 'MANUFACTURING'
+  | 'CONSULTING'
+  | 'LOGISTICS'
+  | 'OTHER';
+
+export interface CheckSlugAvailabilityQuery {
+  slug: string;
+}
+
+export interface CheckSlugAvailabilityResponsePayload {
+  slug: string;
+  available: boolean;
+}
+
+export interface TenantRegistrationRequestPayload {
+  displayName: string;
+  legalName: string;
+  slug: string;
+  organizationType: OrganizationType;
+  industry: IndustryCode;
+  countryCode: string;
+  defaultTimezone: string;
+  defaultCurrency: string;
+}
+
+export interface TenantRegistrationResponsePayload {
+  tenant: TenantEntity;
+  membership: {
+    id: string;
+    membershipType: MembershipType;
+    status: MembershipStatus;
+    isPrimaryOwner: boolean;
+  };
+  onboarding: {
+    onboardingStatus: 'IN_PROGRESS' | 'COMPLETED';
+    currentStep: string;
+  };
+  activeSessionBound: true;
+  effectiveTenantPermissions: string[];
+}
+
+// =============================================================================
+// Phase 4 (Stage 4B-API-02) – Onboarding Wizard, Profile & Settings Contracts
+// =============================================================================
+
+export type OnboardingStatus = 'IN_PROGRESS' | 'COMPLETED';
+
+export type OnboardingStep =
+  | 'ORG_PROFILE'
+  | 'ORG_SETTINGS'
+  | 'ORG_BRANDING'
+  | 'TEAM_INVITES'
+  | 'REVIEW_COMPLETE';
+
+export type OnboardingStepId =
+  | 'org-profile'
+  | 'org-settings'
+  | 'org-branding'
+  | 'team-invites';
+
+export interface StepState {
+  completed: boolean;
+  completedAt: string | null;
+  skipped?: boolean;
+}
+
+export interface TenantOnboardingStatePayload {
+  tenantId: string;
+  onboardingStatus: OnboardingStatus;
+  currentStep: OnboardingStep;
+  steps: {
+    orgProfile: { completed: boolean; completedAt: string | null };
+    orgSettings: { completed: boolean; completedAt: string | null };
+    orgBranding: { completed: boolean; completedAt: string | null; skipped: boolean };
+    teamInvites: { completed: boolean; completedAt: string | null; skipped: boolean };
+  };
+  completedAt: string | null;
+  completedByMembershipId: string | null;
+  version: number;
+}
+
+export interface UpdateOnboardingStepPayload {
+  skipped?: boolean;
+  payload?: Record<string, unknown>;
+  expectedVersion: number;
+}
+
+export interface CompleteOnboardingRequest {
+  expectedVersion: number;
+}
+
+export interface CompleteOnboardingPayload {
+  onboardingStatus: 'COMPLETED';
+  completedAt: string;
+  version: number;
+}
+
+export interface OrganizationProfilePayload {
+  tenantId: string;
+  slug: string;
+  displayName: string;
+  legalName: string;
+  status: TenantStatus;
+  organizationType: OrganizationType;
+  industry: IndustryCode;
+  companySizeBand: string | null;
+  registrationNumber: string | null;
+  taxId: string | null;
+  websiteUrl: string | null;
+  primaryContactName: string | null;
+  primaryContactEmail: string | null;
+  primaryContactPhoneE164: string | null;
+  supportEmail: string | null;
+  addressLine1: string | null;
+  addressLine2: string | null;
+  city: string | null;
+  stateProvince: string | null;
+  postalCode: string | null;
+  countryCode: string;
+  aboutDescription: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpdateOrganizationProfileRequest {
+  displayName: string;
+  legalName: string;
+  organizationType: OrganizationType;
+  industry: IndustryCode;
+  companySizeBand?: string | null;
+  registrationNumber?: string | null;
+  taxId?: string | null;
+  websiteUrl?: string | null;
+  primaryContactName?: string | null;
+  primaryContactEmail?: string | null;
+  primaryContactPhoneE164?: string | null;
+  supportEmail?: string | null;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  city?: string | null;
+  stateProvince?: string | null;
+  postalCode?: string | null;
+  countryCode: string;
+  aboutDescription?: string | null;
+  expectedVersion: number;
+}
+
+export interface TenantSettingsPayload {
+  tenantId: string;
+  timezone: string;
+  locale: string;
+  dateFormat: string;
+  timeFormat: string;
+  defaultCurrency: string;
+  weekStartDay: number;
+  fiscalYearStartMonth: number;
+  invitationExpiryHours: number;
+  allowMemberDirectoryView: boolean;
+  updatedByMembershipId: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpdateTenantSettingsRequest {
+  timezone: string;
+  locale: string;
+  dateFormat: string;
+  timeFormat: string;
+  defaultCurrency: string;
+  weekStartDay: number;
+  fiscalYearStartMonth: number;
+  invitationExpiryHours: number;
+  allowMemberDirectoryView: boolean;
+  expectedVersion: number;
+}
+
+// =============================================================================
+// Stage 4C — Organization Branding & Asset Management Contracts
+// =============================================================================
+
+export type TenantBrandingThemeMode = 'LIGHT' | 'DARK' | 'SYSTEM';
+
+export type TenantBrandingAssetKind = 'LOGO_LIGHT' | 'LOGO_DARK' | 'FAVICON';
+
+export type TenantBrandingAssetStatus = 'ACTIVE' | 'SUPERSEDED' | 'DELETED';
+
+export interface TenantBrandingAssetSummary {
+  id: string;
+  assetKind: TenantBrandingAssetKind;
+  originalFilename: string;
+  mimeType: string;
+  byteSize: number;
+  sha256Checksum: string;
+  widthPx: number;
+  heightPx: number;
+  contentUrl: string;
+  createdAt: string;
+}
+
+export interface TenantBrandingAssetPayload extends TenantBrandingAssetSummary {
+  tenantId: string;
+}
+
+export interface TenantBrandingSettingsPayload {
+  tenantId: string;
+  brandDisplayName: string | null;
+  tagline: string | null;
+  primaryColorHex: string;
+  accentColorHex: string;
+  themeMode: TenantBrandingThemeMode;
+  logoLight: TenantBrandingAssetSummary | null;
+  logoDark: TenantBrandingAssetSummary | null;
+  favicon: TenantBrandingAssetSummary | null;
+  supportEmail: string | null;
+  supportUrl: string | null;
+  emailFooterText: string | null;
+  version: number;
+  createdAt?: string;
+  updatedAt: string;
+}
+
+export interface UpdateTenantBrandingPayload {
+  brandDisplayName?: string | null;
+  tagline?: string | null;
+  primaryColorHex: string;
+  accentColorHex: string;
+  themeMode: TenantBrandingThemeMode;
+  logoLightAssetId?: string | null;
+  logoDarkAssetId?: string | null;
+  faviconAssetId?: string | null;
+  supportEmail?: string | null;
+  supportUrl?: string | null;
+  emailFooterText?: string | null;
+  expectedVersion: number;
+}
+
+export interface DeleteBrandingAssetResponsePayload {
+  deleted: true;
+  assetId: string;
+  assetKind: TenantBrandingAssetKind;
+}
+
+
 
 
