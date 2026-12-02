@@ -14,6 +14,7 @@ import { BrandingModule } from './modules/branding/branding.module';
 import { FoundationDbModule } from './modules/foundation-db/foundation-db.module';
 import { HealthModule } from './modules/health/health.module';
 import { PlatformBoundaryModule } from './modules/platform-boundary/platform-boundary.module';
+import { OrganizationBrandingModule } from './modules/organization-branding/organization-branding.module';
 import { OrganizationProfileModule } from './modules/organization-profile/organization-profile.module';
 import { OrganizationSettingsModule } from './modules/organization-settings/organization-settings.module';
 import { TenantAuditModule } from './modules/tenant-audit/tenant-audit.module';
@@ -36,6 +37,7 @@ import { WorkspaceBoundaryModule } from './modules/workspace-boundary/workspace-
     TenantOnboardingModule,
     OrganizationProfileModule,
     OrganizationSettingsModule,
+    OrganizationBrandingModule,
     WorkspaceBoundaryModule,
     PlatformBoundaryModule,
   ],
