@@ -5,6 +5,7 @@ import type {
   PermissionScopePlane,
   RoleEntity,
   RolePermissionEntity,
+  RoleUsageSummary,
   UserRoleAssignmentEntity,
 } from '@ft360/shared-types';
 import type { QueryExecutor } from '../../database/database.types';
@@ -115,6 +116,115 @@ export class RbacRepository {
       [tenantId],
     );
     return res.rows.map((r) => this.mapRole(r));
+  }
+
+  async findRoleById(
+    tx: QueryExecutor,
+    tenantId: string,
+    roleId: string,
+  ): Promise<RoleEntity | null> {
+    const res = await tx.query<RoleRow>(
+      `SELECT
+         id, tenant_id, slug::text AS slug, name, description,
+         is_system_role, data_access_scope, created_at, updated_at
+       FROM public.roles
+       WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, roleId],
+    );
+    return res.rows[0] ? this.mapRole(res.rows[0]) : null;
+  }
+
+  async listAssignablePermissions(tx: QueryExecutor): Promise<PermissionEntity[]> {
+    const res = await tx.query<EffectivePermissionRow>(
+      `SELECT id, code, scope_plane, module_code, description, created_at, updated_at
+       FROM public.permissions
+       WHERE scope_plane IN ('TENANT', 'PORTAL')
+       ORDER BY module_code ASC, code ASC`,
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      code: r.code,
+      scopePlane: r.scope_plane,
+      moduleCode: r.module_code,
+      description: r.description,
+      createdAt: toIso(r.created_at),
+      updatedAt: toIso(r.updated_at),
+    }));
+  }
+
+  async getRoleUsageCounts(
+    tx: QueryExecutor,
+    tenantId: string,
+    roleId: string,
+  ): Promise<RoleUsageSummary> {
+    const res = await tx.query<{
+      assignment_count: string;
+      pending_invitation_count: string;
+      total_invitation_count: string;
+    }>(
+      `SELECT
+         (SELECT COUNT(*)::text FROM public.user_role_assignments WHERE tenant_id = $1 AND role_id = $2) AS assignment_count,
+         (SELECT COUNT(*)::text FROM public.tenant_invitations WHERE tenant_id = $1 AND target_role_id = $2 AND status = 'PENDING') AS pending_invitation_count,
+         (SELECT COUNT(*)::text FROM public.tenant_invitations WHERE tenant_id = $1 AND target_role_id = $2) AS total_invitation_count`,
+      [tenantId, roleId],
+    );
+    const row = res.rows[0];
+    return {
+      roleId,
+      assignmentCount: Number.parseInt(row?.assignment_count ?? '0', 10),
+      pendingInvitationCount: Number.parseInt(row?.pending_invitation_count ?? '0', 10),
+      totalInvitationCount: Number.parseInt(row?.total_invitation_count ?? '0', 10),
+    };
+  }
+
+  async deleteRole(tx: QueryExecutor, tenantId: string, roleId: string): Promise<boolean> {
+    const res = await tx.query<{ id: string }>(
+      `DELETE FROM public.roles WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+      [tenantId, roleId],
+    );
+    return res.rows.length > 0;
+  }
+
+  async replaceMemberRolesViaRoutine(
+    tx: QueryExecutor,
+    input: {
+      tenantId: string;
+      targetMembershipId: string;
+      roleIds: string[];
+      reason?: string | null;
+      correlationId: string;
+      ipAddress?: string | null;
+      userAgent?: string | null;
+    },
+  ): Promise<{ membershipId: string; assignedRoleIds: string[]; auditLogId: string }> {
+    const res = await tx.query<{
+      membership_id: string;
+      assigned_role_ids: string[];
+      audit_log_id: string | null;
+    }>(
+      `SELECT membership_id, assigned_role_ids, audit_log_id
+       FROM public.fn_tenant_replace_member_roles(
+         $1::uuid, $2::uuid, $3::uuid[], $4::varchar(500), $5::uuid, $6::inet, $7::varchar(512)
+       )`,
+      [
+        input.tenantId,
+        input.targetMembershipId,
+        input.roleIds,
+        input.reason ?? null,
+        input.correlationId,
+        input.ipAddress ?? null,
+        input.userAgent ?? null,
+      ],
+    );
+    const row = res.rows[0];
+    if (!row?.audit_log_id) {
+      throw new Error('fn_tenant_replace_member_roles returned without audit_log_id');
+    }
+    return {
+      membershipId: row.membership_id,
+      assignedRoleIds: row.assigned_role_ids,
+      auditLogId: row.audit_log_id,
+    };
   }
 
   async grantPermissionToRole(

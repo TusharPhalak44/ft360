@@ -122,22 +122,21 @@ describe('Phase 4 Stage 4A — Database Foundation, Concurrency Locks, RLS & Ten
     config = loadAppConfig();
 
     // =========================================================================
-    // DB-P4-01: Verify Migrations 0007 & 0008 Up -> Rollback -> Re-Up Cleanly
+    // DB-P4-01: Verify Phase 4 Migrations (0007 .. latest) Up -> Rollback -> Re-Up Cleanly
     // =========================================================================
     const runner = new SqlMigrationRunner(config.database.migratorUrl);
     const migratorCheckPool = new Pool({ connectionString: config.database.migratorUrl, max: 1 });
     try {
       await runner.migrateUp();
 
-      expect(await runner.rollbackLatest()).toBe(
-        '0009_phase4b_tenant_registration_routines',
-      );
-      expect(await runner.rollbackLatest()).toBe(
-        '0008_phase4_invitations_outbox_and_integrity_routines',
-      );
-      expect(await runner.rollbackLatest()).toBe(
-        '0007_phase4_tenant_core_schema_and_audit',
-      );
+      const discoveredNames = runner.discoverMigrations().map((m) => m.name);
+      const phase4StartIdx = discoveredNames.indexOf('0007_phase4_tenant_core_schema_and_audit');
+      expect(phase4StartIdx).toBeGreaterThanOrEqual(0);
+      const phase4Migrations = discoveredNames.slice(phase4StartIdx);
+
+      for (const expectedName of [...phase4Migrations].reverse()) {
+        expect(await runner.rollbackLatest()).toBe(expectedName);
+      }
 
       // Confirm all 7 Phase 4 tables and 10 new permissions are cleanly removed after rollback to 0006
       const postRollbackTables = await migratorCheckPool.query<{ tablename: string }>(
@@ -152,12 +151,8 @@ describe('Phase 4 Stage 4A — Database Foundation, Concurrency Locks, RLS & Ten
       );
       expect(postRollbackPerms.rows[0].cnt).toBe('14');
 
-      // Re-apply 0007, 0008, and 0009 cleanly
-      expect(await runner.migrateUp()).toEqual([
-        '0007_phase4_tenant_core_schema_and_audit',
-        '0008_phase4_invitations_outbox_and_integrity_routines',
-        '0009_phase4b_tenant_registration_routines',
-      ]);
+      // Re-apply all Phase 4 migrations (0007 .. latest) cleanly
+      expect(await runner.migrateUp()).toEqual(phase4Migrations);
     } finally {
       await migratorCheckPool.end();
       await runner.close();
