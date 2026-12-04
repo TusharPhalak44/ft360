@@ -1010,7 +1010,7 @@ describe('Phase 4 Stage 4B Prerequisite — Migration 0009 Tenant Registration R
       active_tid: null,
     });
 
-    // 2. Verify `0009 down` removes ONLY the two 0009 routines without deleting existing tenant or user data
+    // 2. Verify rolling back through `0009 down` removes the two 0009 routines without deleting existing tenant or user data
     const preDownCounts = await migratorPool.query<{ tenants_cnt: string; users_cnt: string }>(
       `SELECT
          (SELECT COUNT(*)::text FROM public.tenants WHERE slug LIKE 'p4b09-%') AS tenants_cnt,
@@ -1020,7 +1020,14 @@ describe('Phase 4 Stage 4B Prerequisite — Migration 0009 Tenant Registration R
 
     const runner = new SqlMigrationRunner(config.database.migratorUrl);
     try {
-      expect(await runner.rollbackLatest()).toBe('0009_phase4b_tenant_registration_routines');
+      const discoveredNames = runner.discoverMigrations().map((m) => m.name);
+      const idx0009 = discoveredNames.indexOf('0009_phase4b_tenant_registration_routines');
+      expect(idx0009).toBeGreaterThanOrEqual(0);
+      const migrationsFrom0009 = discoveredNames.slice(idx0009);
+
+      for (const expectedName of [...migrationsFrom0009].reverse()) {
+        expect(await runner.rollbackLatest()).toBe(expectedName);
+      }
 
       const fnDuringDown = await migratorPool.query<{ cnt: string }>(
         `SELECT COUNT(*)::text AS cnt
@@ -1037,7 +1044,7 @@ describe('Phase 4 Stage 4B Prerequisite — Migration 0009 Tenant Registration R
       );
       expect(duringDownCounts.rows[0]).toEqual(preDownCounts.rows[0]);
 
-      expect(await runner.migrateUp()).toEqual(['0009_phase4b_tenant_registration_routines']);
+      expect(await runner.migrateUp()).toEqual(migrationsFrom0009);
     } finally {
       await runner.close();
     }

@@ -117,6 +117,23 @@ export class RedisSessionCacheService {
     }
   }
 
+  /**
+   * Targeted single-tenant session-cache eviction without tombstoning global auth sessions.
+   * Used when membership/tenant binding is cleared for one tenant while preserving user sessions in other tenants.
+   */
+  async evictSessionCaches(sessionIds: readonly string[]): Promise<void> {
+    const normalized = sessionIds
+      .filter((id) => typeof id === 'string' && id.trim() !== '')
+      .map((id) => assertValidUuid(id, 'sessionId'));
+    if (normalized.length === 0) return;
+
+    try {
+      await this.redis.deleteAuthKeys('sess', normalized);
+    } catch (err) {
+      this.logFallback('evictSessionCaches', err);
+    }
+  }
+
   private logFallback(operation: string, err: unknown): void {
     const errName = err instanceof Error ? err.name : 'RedisError';
     this.logger.warn(

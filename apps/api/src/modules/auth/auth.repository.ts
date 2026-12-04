@@ -39,6 +39,8 @@ export interface ValidatedSessionDbRecord {
   userEmailVerified: boolean;
   isPlatformSuperAdmin: boolean;
   csrfValid: boolean;
+  activeTenantStatus?: TenantStatus | null;
+  activeMembershipStatus?: MembershipStatus | null;
 }
 
 export interface RefreshRotationDbResult {
@@ -366,11 +368,13 @@ export class AuthRepository {
         user_email_verified: boolean;
         is_platform_super_admin: boolean;
         csrf_valid: boolean;
+        active_tenant_status: TenantStatus | null;
+        active_membership_status: MembershipStatus | null;
       }>(
         `SELECT
            session_id, family_id, user_id, active_tenant_id, active_membership_id,
            idle_expires_at, expires_at, revoked_at, user_status, user_email_verified,
-           is_platform_super_admin, csrf_valid
+           is_platform_super_admin, csrf_valid, active_tenant_status, active_membership_status
          FROM public.fn_auth_validate_session($1::uuid, $2::char(64))`,
         [sessionId, candidateCsrfHashHex ?? null],
       );
@@ -391,6 +395,8 @@ export class AuthRepository {
         userEmailVerified: row.user_email_verified,
         isPlatformSuperAdmin: row.is_platform_super_admin,
         csrfValid: row.csrf_valid,
+        activeTenantStatus: row.active_tenant_status,
+        activeMembershipStatus: row.active_membership_status,
       };
     });
   }
