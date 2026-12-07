@@ -652,6 +652,11 @@ export interface TenantMemberDetailPayload extends TenantMemberDirectoryItem {
   effectivePermissions: string[];
 }
 
+export interface TenantMemberDirectoryPagePayload {
+  items: TenantMemberDirectoryItem[];
+  nextCursor: string | null;
+}
+
 export interface TenantInvitationSummary {
   id: string;
   tenantId: string;
