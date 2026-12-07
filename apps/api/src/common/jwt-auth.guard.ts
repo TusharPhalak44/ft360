@@ -123,12 +123,28 @@ export class JwtAuthGuard implements CanActivate {
       });
     }
 
+    const tenantBindingOperational =
+      dbSession.activeTenantId !== null &&
+      (dbSession.activeTenantStatus === undefined ||
+        dbSession.activeTenantStatus === 'ACTIVE' ||
+        dbSession.activeTenantStatus === 'TRIAL') &&
+      (dbSession.activeMembershipStatus === undefined ||
+        dbSession.activeMembershipStatus === 'ACTIVE');
+
+    if (
+      dbSession.activeTenantId !== null &&
+      !tenantBindingOperational &&
+      typeof this.sessionCache.evictSessionCache === 'function'
+    ) {
+      await this.sessionCache.evictSessionCache(dbSession.sessionId);
+    }
+
     await this.sessionCache.cacheActiveSession({
       sessionId: dbSession.sessionId,
       familyId: dbSession.familyId,
       userId: dbSession.userId,
-      activeTenantId: dbSession.activeTenantId,
-      activeMembershipId: dbSession.activeMembershipId,
+      activeTenantId: tenantBindingOperational ? dbSession.activeTenantId : null,
+      activeMembershipId: tenantBindingOperational ? dbSession.activeMembershipId : null,
       isPlatformSuperAdmin: dbSession.isPlatformSuperAdmin,
       idleExpiresAtEpochMs: dbSession.idleExpiresAtEpochMs,
       expiresAtEpochMs: dbSession.expiresAtEpochMs,

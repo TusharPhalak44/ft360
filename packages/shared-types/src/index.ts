@@ -611,6 +611,107 @@ export interface DeleteBrandingAssetResponsePayload {
   assetKind: TenantBrandingAssetKind;
 }
 
+// =============================================================================
+// Phase 4 (Stage 4D-00) – Membership, Invitation & Role Foundation Contracts
+// =============================================================================
+
+export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'EXPIRED' | 'REVOKED' | 'DECLINED';
+
+export type MemberStatusTransitionAction = 'SUSPEND' | 'REACTIVATE' | 'REVOKE';
+
+export interface RoleSummaryRef {
+  id: string;
+  slug: string;
+  name: string;
+  isSystemRole: boolean;
+}
+
+export interface TenantMemberDirectoryItem {
+  membershipId: string;
+  tenantId: string;
+  userId: string;
+  email: string;
+  fullName: string;
+  membershipType: MembershipType;
+  status: MembershipStatus;
+  jobTitle: string | null;
+  employeeCode: string | null;
+  isPrimaryOwner: boolean;
+  roles: RoleSummaryRef[];
+  joinedAt: string | null;
+  suspendedAt?: string | null;
+  revokedAt?: string | null;
+  statusReason?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TenantMemberDetailPayload extends TenantMemberDirectoryItem {
+  phoneE164: string | null;
+  invitedByUserId: string | null;
+  effectivePermissions: string[];
+}
+
+export interface TenantMemberDirectoryPagePayload {
+  items: TenantMemberDirectoryItem[];
+  nextCursor: string | null;
+}
+
+export interface TenantInvitationSummary {
+  id: string;
+  tenantId: string;
+  invitedEmail: string;
+  membershipType: MembershipType;
+  targetRoleId: string;
+  jobTitle: string | null;
+  status: InvitationStatus;
+  expiresAt: string;
+  resendCount: number;
+  lastSentAt: string;
+  invitedByUserId: string | null;
+  invitedByMembershipId: string | null;
+  acceptedAt: string | null;
+  acceptedByUserId: string | null;
+  acceptedMembershipId: string | null;
+  revokedAt: string | null;
+  revokedByUserId: string | null;
+  revokedReason: string | null;
+  declinedAt: string | null;
+  declinedByUserId: string | null;
+  declinedReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InvitationPreviewPayload {
+  valid: true;
+  tenantDisplayName: string;
+  roleName: string;
+  membershipType: MembershipType;
+  invitedEmailMasked: string;
+  expiresAt: string;
+  existingAccountDetected: boolean;
+}
+
+export interface AuthenticatedPendingInvitationItem {
+  invitationId: string;
+  tenantId: string;
+  tenantSlug: string;
+  tenantDisplayName: string;
+  membershipType: MembershipType;
+  roleName: string;
+  invitedByName: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface RoleUsageSummary {
+  roleId: string;
+  assignmentCount: number;
+  pendingInvitationCount: number;
+  totalInvitationCount: number;
+}
+
 
 
 

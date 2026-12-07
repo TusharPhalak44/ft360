@@ -57,28 +57,19 @@ describe('Phase 3 Authentication, Verification, Session Rotation, Password Reset
   beforeAll(async () => {
     config = loadAppConfig();
 
-    // IT-P3-01: Verify latest migrations (0009 -> 0008 -> 0007 -> 0006) rollback -> re-up cleanly
+    // IT-P3-01: Verify migrations from latest back through 0006 rollback -> re-up cleanly
     const runner = new SqlMigrationRunner(config.database.migratorUrl);
     try {
       await runner.migrateUp();
-      expect(await runner.rollbackLatest()).toBe(
-        '0009_phase4b_tenant_registration_routines',
-      );
-      expect(await runner.rollbackLatest()).toBe(
-        '0008_phase4_invitations_outbox_and_integrity_routines',
-      );
-      expect(await runner.rollbackLatest()).toBe(
-        '0007_phase4_tenant_core_schema_and_audit',
-      );
-      expect(await runner.rollbackLatest()).toBe(
-        '0006_phase3_auth_security_remediation',
-      );
-      expect(await runner.migrateUp()).toEqual([
-        '0006_phase3_auth_security_remediation',
-        '0007_phase4_tenant_core_schema_and_audit',
-        '0008_phase4_invitations_outbox_and_integrity_routines',
-        '0009_phase4b_tenant_registration_routines',
-      ]);
+      const discoveredNames = runner.discoverMigrations().map((m) => m.name);
+      const phase3StartIdx = discoveredNames.indexOf('0006_phase3_auth_security_remediation');
+      expect(phase3StartIdx).toBeGreaterThanOrEqual(0);
+      const phase3Segment = discoveredNames.slice(phase3StartIdx);
+
+      for (const expectedName of [...phase3Segment].reverse()) {
+        expect(await runner.rollbackLatest()).toBe(expectedName);
+      }
+      expect(await runner.migrateUp()).toEqual(phase3Segment);
     } finally {
       await runner.close();
     }
