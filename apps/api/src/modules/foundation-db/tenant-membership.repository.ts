@@ -192,7 +192,9 @@ export class TenantMembershipRepository {
       `SELECT
          membership_id, tenant_id, user_id, email, full_name, membership_type, status,
          job_title, employee_code, is_primary_owner, joined_at, suspended_at, revoked_at,
-         status_reason, roles_json, created_at, updated_at
+         status_reason, roles_json,
+         to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+         updated_at
        FROM public.fn_tenant_list_workspace_members(
          $1::uuid,
          $2::varchar(24),
