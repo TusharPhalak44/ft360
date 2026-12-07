@@ -359,6 +359,17 @@ export type OrganizationType =
   | 'PARTNERSHIP'
   | 'OTHER';
 
+export const VALID_ORGANIZATION_TYPES: readonly OrganizationType[] = [
+  'COMPANY',
+  'AGENCY',
+  'ENTERPRISE',
+  'NONPROFIT',
+  'GOVERNMENT',
+  'SOLE_PROPRIETORSHIP',
+  'PARTNERSHIP',
+  'OTHER',
+] as const;
+
 export type IndustryCode =
   | 'SAAS_TECHNOLOGY'
   | 'MARKETING_AGENCY'
@@ -371,6 +382,20 @@ export type IndustryCode =
   | 'CONSULTING'
   | 'LOGISTICS'
   | 'OTHER';
+
+export const VALID_INDUSTRIES: readonly IndustryCode[] = [
+  'SAAS_TECHNOLOGY',
+  'MARKETING_AGENCY',
+  'FINANCE_FINTECH',
+  'HEALTHCARE',
+  'ECOMMERCE_RETAIL',
+  'REAL_ESTATE',
+  'EDUCATION',
+  'MANUFACTURING',
+  'CONSULTING',
+  'LOGISTICS',
+  'OTHER',
+] as const;
 
 export interface CheckSlugAvailabilityQuery {
   slug: string;

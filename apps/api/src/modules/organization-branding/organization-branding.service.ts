@@ -30,7 +30,7 @@ import {
 import {
   STORAGE_DRIVER,
   type StorageDriver,
-} from './storage/storage-driver.interface';
+} from '../../platform/storage';
 import { generateStorageKey } from './storage/storage-key.util';
 
 const BRANDING_CACHE_NAMESPACE = 'branding';

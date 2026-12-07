@@ -13,15 +13,13 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import type {
-  IndustryCode,
-  OrganizationType,
-  UpdateOrganizationProfileRequest,
-} from '@ft360/shared-types';
 import {
   VALID_INDUSTRIES,
   VALID_ORGANIZATION_TYPES,
-} from '../tenant-registration/tenant-registration.dto';
+  type IndustryCode,
+  type OrganizationType,
+  type UpdateOrganizationProfileRequest,
+} from '@ft360/shared-types';
 
 export class UpdateOrganizationProfileDto implements UpdateOrganizationProfileRequest {
   @ApiProperty({

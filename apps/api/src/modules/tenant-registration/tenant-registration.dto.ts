@@ -13,11 +13,13 @@ import {
   ValidatorConstraintInterface,
 } from 'class-validator';
 import validator from 'validator';
-import type {
-  CheckSlugAvailabilityQuery,
-  IndustryCode,
-  OrganizationType,
-  TenantRegistrationRequestPayload,
+import {
+  VALID_INDUSTRIES,
+  VALID_ORGANIZATION_TYPES,
+  type CheckSlugAvailabilityQuery,
+  type IndustryCode,
+  type OrganizationType,
+  type TenantRegistrationRequestPayload,
 } from '@ft360/shared-types';
 
 @ValidatorConstraint({ name: 'isISO4217Currency', async: false })
@@ -31,30 +33,7 @@ export class IsISO4217CurrencyConstraint implements ValidatorConstraintInterface
   }
 }
 
-export const VALID_ORGANIZATION_TYPES: readonly OrganizationType[] = [
-  'COMPANY',
-  'AGENCY',
-  'ENTERPRISE',
-  'NONPROFIT',
-  'GOVERNMENT',
-  'SOLE_PROPRIETORSHIP',
-  'PARTNERSHIP',
-  'OTHER',
-] as const;
-
-export const VALID_INDUSTRIES: readonly IndustryCode[] = [
-  'SAAS_TECHNOLOGY',
-  'MARKETING_AGENCY',
-  'FINANCE_FINTECH',
-  'HEALTHCARE',
-  'ECOMMERCE_RETAIL',
-  'REAL_ESTATE',
-  'EDUCATION',
-  'MANUFACTURING',
-  'CONSULTING',
-  'LOGISTICS',
-  'OTHER',
-] as const;
+export { VALID_INDUSTRIES, VALID_ORGANIZATION_TYPES };
 
 export const SLUG_FORMAT_REGEX = /^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$/;
 
