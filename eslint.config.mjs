@@ -21,5 +21,39 @@ export default tseslint.config(
       '@typescript-eslint/no-explicit-any': 'error',
     },
   },
+  {
+    files: ['apps/api/src/platform/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/modules/**', '../modules/*', '../../modules/*'],
+              message:
+                'Shared platform infrastructure must not depend on business modules.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['apps/api/src/modules/tenant-audit/**/*.ts', 'apps/api/src/modules/organization-*/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['../tenant-registration/*', '../auth/auth-audit.service'],
+              message:
+                'Use @ft360/shared-types or src/common/ instead of cross-module internal helpers/DTOs.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 );
 

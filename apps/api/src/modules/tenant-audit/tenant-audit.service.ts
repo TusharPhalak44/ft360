@@ -5,10 +5,10 @@ import type {
   TenantAuditResourceType,
   VerifiedTenantContext,
 } from '@ft360/shared-types';
+import { isForbiddenAuditSecretKey } from '../../common/audit-secret-key.util';
 import { isValidUuid } from '../../common/uuid.util';
 import { InvalidTenantContextError, type QueryExecutor } from '../../database/database.types';
 import { TenantTransactionManager } from '../../database/tenant-transaction.manager';
-import { isForbiddenAuditSecretKey } from '../auth/auth-audit.service';
 import type { ListTenantAuditLogsQueryDto } from './tenant-audit.dto';
 import { TenantAuditRepository } from './tenant-audit.repository';
 

@@ -1,50 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { AuthAuditOutcome } from '@ft360/shared-types';
+import { isForbiddenAuditSecretKey } from '../../common/audit-secret-key.util';
 import { isValidUuid } from '../../common/uuid.util';
 import type { QueryExecutor } from '../../database/database.types';
 import { AuthRepository } from './auth.repository';
 
-/**
- * Canonical normalized secret-bearing key set matching PostgreSQL's
- * `public.fn_jsonb_has_forbidden_secret_key` (`lower` + strip `[\s_-]+`).
- */
-const FORBIDDEN_NORMALIZED_SECRET_KEYS = new Set([
-  'password',
-  'passwd',
-  'pwd',
-  'passwordhash',
-  'newpassword',
-  'oldpassword',
-  'currentpassword',
-  'accesstoken',
-  'refreshtoken',
-  'refreshtokenhash',
-  'previousrefreshtokenhash',
-  'csrfsecret',
-  'csrfsecrethash',
-  'csrftoken',
-  'rawtoken',
-  'token',
-  'tokenhash',
-  'verifytoken',
-  'verificationtoken',
-  'resettoken',
-  'encryptedactiontoken',
-  'actionurl',
-  'secret',
-  'clientsecret',
-  'apikey',
-  'privatekey',
-  'authorization',
-  'cookie',
-  'setcookie',
-]);
-
-export function isForbiddenAuditSecretKey(rawKey: string): boolean {
-  const normalized = rawKey.toLowerCase().replace(/[\s_-]+/g, '');
-  return FORBIDDEN_NORMALIZED_SECRET_KEYS.has(normalized);
-}
+export { isForbiddenAuditSecretKey };
 
 export interface RecordAuthAuditInput {
   eventType: string;
