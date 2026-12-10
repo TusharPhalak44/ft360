@@ -82,4 +82,3 @@ Historical migrations `0001`–`0010` were preserved without modification.
 
 - Frontend UI pages for `/invitations/accept` and workspace invitation management are outside Stage 4D-02 backend scope.
 - Automated periodic background execution of `expire-stale` relies on invoking `POST /api/v1/workspace/invitations/expire-stale` (no standalone cron worker was added in this stage).
-- `packages/shared-types/src/index.ts` contains merged duplicate TypeScript interface declarations (`InvitationOutboxDeliverySummary`, `TenantInvitationDetailPayload`, `IssueInvitationResponsePayload`, `AcceptNewUserInvitationResponsePayload`, `DeclineInvitationResponsePayload`) which compile cleanly under `tsc` and were left untouched after verification.
