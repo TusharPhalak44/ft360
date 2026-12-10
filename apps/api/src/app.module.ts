@@ -18,6 +18,7 @@ import { OrganizationBrandingModule } from './modules/organization-branding/orga
 import { OrganizationProfileModule } from './modules/organization-profile/organization-profile.module';
 import { OrganizationSettingsModule } from './modules/organization-settings/organization-settings.module';
 import { TenantAuditModule } from './modules/tenant-audit/tenant-audit.module';
+import { TenantInvitationsModule } from './modules/tenant-invitations/tenant-invitations.module';
 import { TenantMembershipsModule } from './modules/tenant-memberships/tenant-memberships.module';
 import { TenantOnboardingModule } from './modules/tenant-onboarding/tenant-onboarding.module';
 import { TenantRegistrationModule } from './modules/tenant-registration/tenant-registration.module';
@@ -34,6 +35,7 @@ import { WorkspaceBoundaryModule } from './modules/workspace-boundary/workspace-
     BrandingModule,
     HealthModule,
     TenantAuditModule,
+    TenantInvitationsModule,
     TenantMembershipsModule,
     TenantRegistrationModule,
     TenantOnboardingModule,

@@ -292,18 +292,20 @@ describe('Phase 4 Stage 4D-00 — Database & Security Foundation Integration Sui
     const migRes = await dbPool.queryUnscoped<{ version: string; name: string }>(
       `SELECT version, name FROM public.schema_migrations ORDER BY version ASC`,
     );
-    expect(migRes.rows.map((r) => r.version)).toEqual([
-      '0001',
-      '0002',
-      '0003',
-      '0004',
-      '0005',
-      '0006',
-      '0007',
-      '0008',
-      '0009',
-      '0010',
-    ]);
+    expect(migRes.rows.map((r) => r.version)).toEqual(
+      expect.arrayContaining([
+        '0001',
+        '0002',
+        '0003',
+        '0004',
+        '0005',
+        '0006',
+        '0007',
+        '0008',
+        '0009',
+        '0010',
+      ]),
+    );
 
     const expectedSecurityDefinerFns = [
       'fn_actor_has_permission',

@@ -228,13 +228,19 @@ export class AuthController {
   async getDevOutboxPreview(
     @Req() req: RequestWithAuthSession,
     @Query('email') email = '',
-    @Query('kind') kind: 'EMAIL_VERIFICATION' | 'PASSWORD_RESET' = 'EMAIL_VERIFICATION',
+    @Query('kind')
+    kind: 'EMAIL_VERIFICATION' | 'PASSWORD_RESET' | 'TENANT_INVITATION' = 'EMAIL_VERIFICATION',
   ): Promise<DevOutboxPreviewMessage | null> {
     const clientIp = extractClientIp(req);
     if (clientIp !== null && !LOOPBACK_CLIENT_IPS.has(clientIp.trim().toLowerCase())) {
       throw new NotFoundException('Endpoint not found.');
     }
-    const safeKind = kind === 'PASSWORD_RESET' ? 'PASSWORD_RESET' : 'EMAIL_VERIFICATION';
+    const safeKind =
+      kind === 'PASSWORD_RESET'
+        ? 'PASSWORD_RESET'
+        : kind === 'TENANT_INVITATION'
+          ? 'TENANT_INVITATION'
+          : 'EMAIL_VERIFICATION';
     return this.mailOutbox.readLatestDevOutboxMessage(email, safeKind);
   }
 }
