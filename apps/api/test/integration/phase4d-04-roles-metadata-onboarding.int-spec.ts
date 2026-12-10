@@ -165,6 +165,8 @@ describe('Phase 4 Stage 4D-04 — Roles, Custom Permissions, Member Metadata & O
 
     const rClient = (redisService as unknown as { client: RedisTestClient }).client;
     await waitForRedisReady(rClient);
+    const rlKeys = await rClient.keys('ft360:auth:rl:*');
+    if (rlKeys.length > 0) await rClient.del(...rlKeys);
 
     suffix = Date.now().toString(36);
     alphaOwnerEmail = `4d04-owner-${suffix}@example.com`;
