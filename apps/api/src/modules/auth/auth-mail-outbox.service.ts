@@ -43,7 +43,7 @@ export interface AuthMailDeliveryOutcome {
 }
 
 export interface DevOutboxPreviewMessage {
-  kind: 'EMAIL_VERIFICATION' | 'PASSWORD_RESET';
+  kind: 'EMAIL_VERIFICATION' | 'PASSWORD_RESET' | 'TENANT_INVITATION';
   recipientEmail: string;
   actionUrl: string;
   rawToken: string;
@@ -207,7 +207,7 @@ export class AuthMailOutboxService implements OnModuleInit, OnModuleDestroy {
 
   async readLatestDevOutboxMessage(
     email: string,
-    kind: 'EMAIL_VERIFICATION' | 'PASSWORD_RESET',
+    kind: 'EMAIL_VERIFICATION' | 'PASSWORD_RESET' | 'TENANT_INVITATION',
   ): Promise<DevOutboxPreviewMessage | null> {
     if (
       !this.config.auth.devOutboxEnabled ||
@@ -217,6 +217,70 @@ export class AuthMailOutboxService implements OnModuleInit, OnModuleDestroy {
     }
     const safeKey = this.toSafeOutboxKey(email, kind);
     return this.redis.getAuthJson<DevOutboxPreviewMessage>('dev_outbox', safeKey);
+  }
+
+  sealInvitationToken(rawToken: string, recipientEmail: string): string {
+    return this.sealActionToken(
+      rawToken,
+      recipientEmail.trim().toLowerCase(),
+      'TENANT_INVITATION',
+    );
+  }
+
+  async dispatchEnqueuedInvitation(input: {
+    outboxId: string;
+    recipientEmail: string;
+    rawToken: string;
+    expiresAtIso: string;
+    correlationId: string;
+  }): Promise<{ outboxId: string; queuedToWorker: boolean }> {
+    const safeCorrelationId = isValidUuid(input.correlationId)
+      ? input.correlationId.trim().toLowerCase()
+      : randomUUID();
+    const normalizedEmail = input.recipientEmail.trim().toLowerCase();
+    const ttlSeconds = Math.max(
+      60,
+      Math.floor((new Date(input.expiresAtIso).getTime() - Date.now()) / 1000),
+    );
+
+    if (this.config.auth.devOutboxEnabled && PERMITTED_DEV_OUTBOX_ENVS.has(this.config.nodeEnv)) {
+      const actionUrl = this.buildActionUrl('TENANT_INVITATION', input.rawToken);
+      const safeKey = this.toSafeOutboxKey(normalizedEmail, 'TENANT_INVITATION');
+      await this.redis
+        .setAuthJson<DevOutboxPreviewMessage>(
+          'dev_outbox',
+          safeKey,
+          {
+            kind: 'TENANT_INVITATION',
+            recipientEmail: normalizedEmail,
+            actionUrl,
+            rawToken: input.rawToken,
+            enqueuedAt: new Date().toISOString(),
+          },
+          Math.min(1800, ttlSeconds),
+        )
+        .catch(() => undefined);
+    }
+
+    const jobPayload: AuthMailJobPayload = {
+      outboxId: input.outboxId,
+      correlationId: safeCorrelationId,
+    };
+
+    try {
+      await this.mailQueue.add('tenant_invitation', jobPayload, {
+        jobId: `outbox-${input.outboxId}-attempt-0`,
+        removeOnComplete: 100,
+        removeOnFail: 200,
+      });
+      return { outboxId: input.outboxId, queuedToWorker: true };
+    } catch (err) {
+      const errorName = err instanceof Error ? err.name : 'QueueEnqueueError';
+      this.logger.warn(
+        `[${safeCorrelationId}] BullMQ enqueue unavailable for TENANT_INVITATION outbox=${input.outboxId}; durable PostgreSQL outbox retained for recovery (${errorName}).`,
+      );
+      return { outboxId: input.outboxId, queuedToWorker: false };
+    }
   }
 
   sealActionToken(rawToken: string, userId: string, kind: string): string {
@@ -469,6 +533,36 @@ export class AuthMailOutboxService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    if (claimed.kind === 'TENANT_INVITATION') {
+      const inviteeLabel = claimed.recipientFullName || claimed.recipientEmail;
+      const safeInvitee = escapeHtml(inviteeLabel);
+      return {
+        outboxId: claimed.outboxId,
+        correlationId: claimed.correlationId,
+        kind: claimed.kind,
+        fromEmail: this.config.auth.mail.fromEmail,
+        fromName: this.config.auth.mail.fromName,
+        toEmail: claimed.recipientEmail,
+        toName: inviteeLabel,
+        subject: `You're invited to join a workspace on ${productName}`,
+        textBody: [
+          `Hello ${inviteeLabel},`,
+          '',
+          `You have been invited to join an organization workspace on ${productName}.`,
+          'Open the single-use invitation link below to review and accept your invitation:',
+          actionUrl,
+          '',
+          `This invitation expires at ${claimed.tokenExpiresAtIso}. If you were not expecting this invitation, you can safely ignore or decline it.`,
+        ].join('\n'),
+        htmlBody: [
+          `<p>Hello ${safeInvitee},</p>`,
+          `<p>You have been invited to join an organization workspace on <strong>${safeProduct}</strong>.</p>`,
+          `<p><a href="${safeHref}">Accept Workspace Invitation</a></p>`,
+          `<p>This invitation expires at <code>${escapeHtml(claimed.tokenExpiresAtIso)}</code>. If you were not expecting this invitation, you can ignore or decline it.</p>`,
+        ].join('\n'),
+      };
+    }
+
     return {
       outboxId: claimed.outboxId,
       correlationId: claimed.correlationId,
@@ -497,7 +591,7 @@ export class AuthMailOutboxService implements OnModuleInit, OnModuleDestroy {
 
   private toSafeOutboxKey(
     email: string,
-    kind: 'EMAIL_VERIFICATION' | 'PASSWORD_RESET',
+    kind: 'EMAIL_VERIFICATION' | 'PASSWORD_RESET' | 'TENANT_INVITATION',
   ): string {
     const encoded = Buffer.from(email.trim().toLowerCase(), 'utf8')
       .toString('base64url')
