@@ -165,8 +165,8 @@ describe('Phase 4 Stage 4D-05 — Member Status Lifecycle, Self-Leave & Ownershi
 
     const rClient = (redisService as unknown as { client: RedisTestClient }).client;
     await waitForRedisReady(rClient);
-    const rlKeys = await rClient.keys('ft360:auth:rl:*');
-    if (rlKeys.length > 0) await rClient.del(...rlKeys);
+    const rlKeys = await rClient.keys('ft360:auth:rl*');
+    if (rlKeys.length > 0) await rClient.del(...rlKeys.map((k) => k.replace(/^ft360:/, '')));
 
     suffix = Date.now().toString(36);
     alphaOwnerEmail = `4d05-owner-${suffix}@example.com`;
