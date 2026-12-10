@@ -3,10 +3,11 @@ import { FoundationDbModule } from '../foundation-db/foundation-db.module';
 import { TenantAuditModule } from '../tenant-audit/tenant-audit.module';
 import { TenantMembershipsController } from './tenant-memberships.controller';
 import { TenantMembershipsService } from './tenant-memberships.service';
+import { WorkspaceOwnershipController } from './workspace-ownership.controller';
 
 @Module({
   imports: [FoundationDbModule, TenantAuditModule],
-  controllers: [TenantMembershipsController],
+  controllers: [TenantMembershipsController, WorkspaceOwnershipController],
   providers: [TenantMembershipsService],
   exports: [TenantMembershipsService],
 })

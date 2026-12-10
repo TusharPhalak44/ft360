@@ -7,16 +7,22 @@ import {
   IsArray,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
+  Length,
   Max,
   MaxLength,
   Min,
 } from 'class-validator';
 import type {
+  LeaveWorkspaceRequest,
   MembershipStatus,
   MembershipType,
+  MemberStatusTransitionAction,
+  TransferOwnershipRequest,
+  TransitionMemberStatusRequest,
   UpdateMemberMetadataRequest,
   UpdateMemberRolesRequest,
 } from '@ft360/shared-types';
@@ -128,4 +134,60 @@ export class ReplaceWorkspaceMemberRolesDto implements UpdateMemberRolesRequest 
   )
   @MaxLength(500)
   reason?: string;
+}
+
+export const MEMBER_STATUS_TRANSITION_ACTIONS: readonly MemberStatusTransitionAction[] = [
+  'SUSPEND',
+  'REACTIVATE',
+  'REVOKE',
+] as const;
+
+export class TransitionMemberStatusDto implements TransitionMemberStatusRequest {
+  @ApiProperty({ enum: MEMBER_STATUS_TRANSITION_ACTIONS })
+  @IsIn(MEMBER_STATUS_TRANSITION_ACTIONS)
+  action!: MemberStatusTransitionAction;
+
+  @ApiProperty({ minLength: 10, maxLength: 500 })
+  @IsString()
+  @IsNotEmpty()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @Length(10, 500)
+  reason!: string;
+}
+
+export class LeaveWorkspaceDto implements LeaveWorkspaceRequest {
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class TransferOwnershipDto implements TransferOwnershipRequest {
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  targetMembershipId!: string;
+
+  @ApiProperty({ example: 'acme-corp', maxLength: 120 })
+  @IsString()
+  @IsNotEmpty()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @MaxLength(120)
+  confirmationSlug!: string;
+
+  @ApiProperty({ minLength: 10, maxLength: 500 })
+  @IsString()
+  @IsNotEmpty()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @Length(10, 500)
+  reason!: string;
 }
