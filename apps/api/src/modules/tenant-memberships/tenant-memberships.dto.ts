@@ -1,6 +1,10 @@
-import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
   IsIn,
   IsInt,
   IsOptional,
@@ -10,7 +14,12 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import type { MembershipStatus, MembershipType } from '@ft360/shared-types';
+import type {
+  MembershipStatus,
+  MembershipType,
+  UpdateMemberMetadataRequest,
+  UpdateMemberRolesRequest,
+} from '@ft360/shared-types';
 
 export const DIRECTORY_MEMBERSHIP_STATUSES: readonly MembershipStatus[] = [
   'INVITED',
@@ -66,4 +75,57 @@ export class ListWorkspaceMembersQueryDto {
   @Min(1)
   @Max(100)
   limit?: number;
+}
+
+export class UpdateWorkspaceMemberMetadataDto implements UpdateMemberMetadataRequest {
+  @ApiPropertyOptional({ example: 'Staff Engineer', maxLength: 120, nullable: true })
+  @IsOptional()
+  @IsString()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @MaxLength(120)
+  jobTitle?: string | null;
+
+  @ApiPropertyOptional({ example: 'EMP-1042', maxLength: 64, nullable: true })
+  @IsOptional()
+  @IsString()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @MaxLength(64)
+  employeeCode?: string | null;
+
+  @ApiPropertyOptional({ enum: DIRECTORY_MEMBERSHIP_TYPES })
+  @IsOptional()
+  @IsIn(DIRECTORY_MEMBERSHIP_TYPES)
+  membershipType?: MembershipType;
+
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class ReplaceWorkspaceMemberRolesDto implements UpdateMemberRolesRequest {
+  @ApiProperty({ type: [String], format: 'uuid' })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(20)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  roleIds!: string[];
+
+  @ApiPropertyOptional({ maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @MaxLength(500)
+  reason?: string;
 }

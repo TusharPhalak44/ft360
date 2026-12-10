@@ -1,19 +1,32 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import type {
   TenantMemberDetailPayload,
   TenantMemberDirectoryItem,
   TenantMemberDirectoryPagePayload,
+  UpdateMemberMetadataResponsePayload,
+  UpdateMemberRolesResponsePayload,
   VerifiedTenantContext,
 } from '@ft360/shared-types';
+import { extractClientIp, extractUserAgent } from '../../common/http-cookie.util';
+import type { RequestWithAuthSession } from '../../common/jwt-auth.guard';
 import { isValidUuid } from '../../common/uuid.util';
 import { TenantTransactionManager } from '../../database/tenant-transaction.manager';
+import { RbacRepository } from '../foundation-db/rbac.repository';
 import { TenantMembershipRepository } from '../foundation-db/tenant-membership.repository';
-import type { ListWorkspaceMembersQueryDto } from './tenant-memberships.dto';
+import { TenantAuditService } from '../tenant-audit/tenant-audit.service';
+import type {
+  ListWorkspaceMembersQueryDto,
+  ReplaceWorkspaceMemberRolesDto,
+  UpdateWorkspaceMemberMetadataDto,
+} from './tenant-memberships.dto';
 
 interface DirectoryCursorPayload {
   createdAt: string;
@@ -30,6 +43,8 @@ export class TenantMembershipsService {
   constructor(
     private readonly txManager: TenantTransactionManager,
     private readonly membershipRepo: TenantMembershipRepository,
+    @Optional() private readonly rbacRepo?: RbacRepository,
+    @Optional() private readonly auditService?: TenantAuditService,
   ) {}
 
   async listWorkspaceMembers(
@@ -108,6 +123,154 @@ export class TenantMembershipsService {
     return detail;
   }
 
+  async updateMemberMetadata(
+    ctx: VerifiedTenantContext,
+    membershipId: string,
+    dto: UpdateWorkspaceMemberMetadataDto,
+  ): Promise<UpdateMemberMetadataResponsePayload> {
+    if (!isValidUuid(membershipId)) {
+      throw new BadRequestException({
+        code: 'INVALID_MEMBERSHIP_ID',
+        message: 'Membership ID must be a valid UUID.',
+      });
+    }
+
+    if (
+      dto.jobTitle === undefined &&
+      dto.employeeCode === undefined &&
+      dto.membershipType === undefined
+    ) {
+      throw new BadRequestException({
+        code: 'EMPTY_METADATA_UPDATE',
+        message: 'At least one metadata field (jobTitle, employeeCode, membershipType) is required.',
+      });
+    }
+
+    const normalizedId = membershipId.trim().toLowerCase();
+    const normalizedJobTitle =
+      dto.jobTitle === undefined ? undefined : dto.jobTitle?.trim() || null;
+    const normalizedEmployeeCode =
+      dto.employeeCode === undefined ? undefined : dto.employeeCode?.trim() || null;
+
+    try {
+      return await this.txManager.withVerifiedMemberTransaction(ctx, async (tx) => {
+        const existing = await this.membershipRepo.lockMembershipForUpdate(
+          tx,
+          ctx.tenantId,
+          normalizedId,
+        );
+        if (!existing) {
+          throw new NotFoundException({
+            code: 'MEMBERSHIP_NOT_FOUND',
+            message: 'Workspace membership not found.',
+          });
+        }
+
+        if (existing.status === 'REVOKED') {
+          throw new UnprocessableEntityException({
+            code: 'INVALID_MEMBERSHIP_STATUS_TRANSITION',
+            message: 'Metadata cannot be updated for a revoked membership.',
+          });
+        }
+
+        if (dto.membershipType !== undefined && dto.membershipType !== 'INTERNAL') {
+          const holdsAdmin =
+            existing.isPrimaryOwner ||
+            (await this.membershipRepo.membershipHoldsProtectedAdminRole(
+              tx,
+              ctx.tenantId,
+              normalizedId,
+            ));
+          if (holdsAdmin) {
+            throw new UnprocessableEntityException({
+              code: 'INVALID_ROLE_FOR_MEMBERSHIP_TYPE',
+              message: 'Administrative or primary owner memberships must remain INTERNAL.',
+            });
+          }
+        }
+
+        const updated = await this.membershipRepo.updateMembershipMetadata(tx, {
+          tenantId: ctx.tenantId,
+          membershipId: normalizedId,
+          jobTitle: normalizedJobTitle,
+          employeeCode: normalizedEmployeeCode,
+          membershipType: dto.membershipType,
+        });
+
+        const detail = await this.membershipRepo.getWorkspaceMemberDetail(
+          tx,
+          ctx.tenantId,
+          normalizedId,
+        );
+        if (!detail || !updated) {
+          throw new NotFoundException({
+            code: 'MEMBERSHIP_NOT_FOUND',
+            message: 'Workspace membership not found.',
+          });
+        }
+
+        const auditLogId = this.auditService
+          ? await this.auditService.recordTenantEvent(tx, ctx, {
+              eventType: 'TENANT_MEMBER_UPDATED',
+              resourceType: 'MEMBERSHIP',
+              resourceId: normalizedId,
+              reason: dto.reason?.trim() || null,
+              beforeState: {
+                jobTitle: existing.jobTitle,
+                employeeCode: existing.employeeCode,
+                membershipType: existing.membershipType,
+              },
+              afterState: {
+                jobTitle: updated.jobTitle,
+                employeeCode: updated.employeeCode,
+                membershipType: updated.membershipType,
+              },
+            })
+          : ctx.correlationId;
+
+        return { membership: detail, auditLogId };
+      });
+    } catch (err) {
+      this.rethrowMappedPgError(err);
+    }
+  }
+
+  async replaceMemberRoles(
+    ctx: VerifiedTenantContext,
+    membershipId: string,
+    dto: ReplaceWorkspaceMemberRolesDto,
+    req: RequestWithAuthSession,
+  ): Promise<UpdateMemberRolesResponsePayload> {
+    if (!isValidUuid(membershipId)) {
+      throw new BadRequestException({
+        code: 'INVALID_MEMBERSHIP_ID',
+        message: 'Membership ID must be a valid UUID.',
+      });
+    }
+    const normalizedId = membershipId.trim().toLowerCase();
+    const roleIds = dto.roleIds.map((id) => id.trim().toLowerCase());
+
+    if (!this.rbacRepo) {
+      throw new Error('RbacRepository is required for replaceMemberRoles');
+    }
+    const rbacRepo = this.rbacRepo;
+    try {
+      return await this.txManager.withVerifiedMemberTransaction(ctx, (tx) =>
+        rbacRepo.replaceMemberRolesViaRoutine(tx, {
+          tenantId: ctx.tenantId,
+          targetMembershipId: normalizedId,
+          roleIds,
+          reason: dto.reason?.trim() || null,
+          correlationId: ctx.correlationId,
+          ipAddress: extractClientIp(req),
+          userAgent: extractUserAgent(req),
+        }),
+      );
+    } catch (err) {
+      this.rethrowMappedPgError(err);
+    }
+  }
+
   private encodeCursor(payload: DirectoryCursorPayload): string {
     return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   }
@@ -149,18 +312,74 @@ export class TenantMembershipsService {
 
   private rethrowMappedPgError(err: unknown): never {
     const pgErr = err as PgErrorShape | undefined;
-    if (pgErr && (pgErr.code === '22007' || pgErr.code === '22008')) {
+    const msg = pgErr?.message ?? '';
+    const code = pgErr?.code;
+
+    if (code === '22007' || code === '22008') {
       throw new BadRequestException({
         code: 'INVALID_CURSOR',
         message: 'Invalid membership directory pagination cursor.',
       });
     }
-    if (pgErr && pgErr.code === '42501') {
-      const msg = pgErr.message ?? '';
+    if (code === '22023') {
+      throw new BadRequestException({
+        code: 'VALIDATION_ERROR',
+        message: msg.replace(/^[^:]+:\s*/, '') || 'Invalid membership request.',
+      });
+    }
+    if (code === 'P0002') {
+      throw new NotFoundException({
+        code: 'MEMBERSHIP_NOT_FOUND',
+        message: 'Workspace membership not found.',
+      });
+    }
+    if (code === '23503' || msg.includes('INVALID_ROLE_SELECTION')) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_ROLE_SELECTION',
+        message: 'One or more roleIds do not belong to the active organization.',
+      });
+    }
+    if (code === '23505') {
+      throw new ConflictException({
+        code: 'EMPLOYEE_CODE_CONFLICT',
+        message: 'Employee code is already assigned to another member in this organization.',
+      });
+    }
+    if (msg.includes('LAST_TENANT_ADMIN_PROTECTED')) {
+      throw new ConflictException({
+        code: 'LAST_TENANT_ADMIN_PROTECTED',
+        message: 'At least one active internal tenant administrator must remain.',
+      });
+    }
+    if (msg.includes('PRIMARY_OWNER_PROTECTED')) {
+      throw new UnprocessableEntityException({
+        code: 'PRIMARY_OWNER_PROTECTED',
+        message: 'Primary Owner must retain an administrative role until ownership is transferred.',
+      });
+    }
+    if (msg.includes('INVALID_MEMBERSHIP_STATUS_TRANSITION')) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_MEMBERSHIP_STATUS_TRANSITION',
+        message: 'Roles can only be updated on ACTIVE memberships.',
+      });
+    }
+    if (msg.includes('INTERNAL_MEMBERSHIP_REQUIRED_FOR_ADMIN')) {
+      throw new UnprocessableEntityException({
+        code: 'INVALID_ROLE_FOR_MEMBERSHIP_TYPE',
+        message: 'External memberships cannot be assigned administrative roles.',
+      });
+    }
+    if (code === '42501') {
       if (msg.includes('MEMBER_DIRECTORY_RESTRICTED')) {
         throw new ForbiddenException({
           code: 'MEMBER_DIRECTORY_RESTRICTED',
           message: 'Workspace member directory visibility is restricted to administrators.',
+        });
+      }
+      if (msg.includes('GRANT_SUBSET_VIOLATION')) {
+        throw new ForbiddenException({
+          code: 'GRANT_SUBSET_VIOLATION',
+          message: 'Caller cannot assign roles granting permissions they do not hold.',
         });
       }
       if (msg.includes('INSUFFICIENT_TENANT_PERMISSIONS')) {

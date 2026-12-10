@@ -471,12 +471,21 @@ export interface TenantOnboardingStatePayload {
   completedAt: string | null;
   completedByMembershipId: string | null;
   version: number;
+  emittedInvitations?: IssueInvitationResponsePayload[];
 }
 
 export interface UpdateOnboardingStepPayload {
   skipped?: boolean;
   payload?: Record<string, unknown>;
+  invitations?: OnboardingTeamInviteInput[];
   expectedVersion: number;
+}
+
+export interface OnboardingTeamInviteInput {
+  email: string;
+  membershipType?: MembershipType;
+  targetRoleId: string;
+  jobTitle?: string | null;
 }
 
 export interface CompleteOnboardingRequest {
@@ -812,6 +821,59 @@ export interface RoleUsageSummary {
   assignmentCount: number;
   pendingInvitationCount: number;
   totalInvitationCount: number;
+}
+
+// =============================================================================
+// Stage 4D-04 — Roles, Custom Permissions & Member Metadata Contracts
+// =============================================================================
+
+export interface RoleDetailPayload extends RoleEntity {
+  permissions: PermissionEntity[];
+  usage: RoleUsageSummary;
+}
+
+export interface CreateRoleRequest {
+  slug: string;
+  name: string;
+  description?: string | null;
+  dataAccessScope?: DataAccessScope;
+  permissionIds?: string[];
+}
+
+export interface UpdateRoleRequest {
+  name?: string;
+  description?: string | null;
+  dataAccessScope?: DataAccessScope;
+  permissionIds?: string[];
+}
+
+export interface DeleteRoleResponsePayload {
+  roleId: string;
+  deleted: true;
+  auditLogId: string;
+}
+
+export interface UpdateMemberRolesRequest {
+  roleIds: string[];
+  reason?: string;
+}
+
+export interface UpdateMemberRolesResponsePayload {
+  membershipId: string;
+  assignedRoleIds: string[];
+  auditLogId: string;
+}
+
+export interface UpdateMemberMetadataRequest {
+  jobTitle?: string | null;
+  employeeCode?: string | null;
+  membershipType?: MembershipType;
+  reason?: string;
+}
+
+export interface UpdateMemberMetadataResponsePayload {
+  membership: TenantMemberDetailPayload;
+  auditLogId: string;
 }
 
 

@@ -104,7 +104,7 @@ export class TenantOnboardingController {
         message: 'Verified active organization context is required.',
       });
     }
-    return this.onboardingService.updateStep(ctx, params.step, dto);
+    return this.onboardingService.updateStep(ctx, params.step, dto, req);
   }
 
   /**

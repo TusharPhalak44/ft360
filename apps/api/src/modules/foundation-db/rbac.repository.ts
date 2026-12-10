@@ -177,6 +177,77 @@ export class RbacRepository {
     };
   }
 
+  async updateRole(
+    tx: QueryExecutor,
+    input: {
+      tenantId: string;
+      roleId: string;
+      name?: string;
+      description?: string | null;
+      dataAccessScope?: DataAccessScope;
+    },
+  ): Promise<RoleEntity | null> {
+    const res = await tx.query<RoleRow>(
+      `UPDATE public.roles
+          SET name = COALESCE($3, name),
+              description = CASE WHEN $4::boolean THEN $5 ELSE description END,
+              data_access_scope = COALESCE($6, data_access_scope),
+              updated_at = NOW()
+        WHERE tenant_id = $1 AND id = $2
+        RETURNING
+          id, tenant_id, slug::text AS slug, name, description,
+          is_system_role, data_access_scope, created_at, updated_at`,
+      [
+        input.tenantId,
+        input.roleId,
+        input.name !== undefined ? input.name.trim() : null,
+        input.description !== undefined,
+        input.description ?? null,
+        input.dataAccessScope ?? null,
+      ],
+    );
+    return res.rows[0] ? this.mapRole(res.rows[0]) : null;
+  }
+
+  async listRolePermissions(
+    tx: QueryExecutor,
+    tenantId: string,
+    roleId: string,
+  ): Promise<PermissionEntity[]> {
+    const res = await tx.query<EffectivePermissionRow>(
+      `SELECT p.id, p.code, p.scope_plane, p.module_code, p.description, p.created_at, p.updated_at
+       FROM public.role_permissions rp
+       INNER JOIN public.permissions p ON p.id = rp.permission_id
+       WHERE rp.tenant_id = $1 AND rp.role_id = $2
+       ORDER BY p.module_code ASC, p.code ASC`,
+      [tenantId, roleId],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      code: r.code,
+      scopePlane: r.scope_plane,
+      moduleCode: r.module_code,
+      description: r.description,
+      createdAt: toIso(r.created_at),
+      updatedAt: toIso(r.updated_at),
+    }));
+  }
+
+  async revokePermissionFromRole(
+    tx: QueryExecutor,
+    tenantId: string,
+    roleId: string,
+    permissionId: string,
+  ): Promise<boolean> {
+    const res = await tx.query<{ id: string }>(
+      `DELETE FROM public.role_permissions
+        WHERE tenant_id = $1 AND role_id = $2 AND permission_id = $3
+        RETURNING id`,
+      [tenantId, roleId, permissionId],
+    );
+    return res.rows.length > 0;
+  }
+
   async deleteRole(tx: QueryExecutor, tenantId: string, roleId: string): Promise<boolean> {
     const res = await tx.query<{ id: string }>(
       `DELETE FROM public.roles WHERE tenant_id = $1 AND id = $2 RETURNING id`,
