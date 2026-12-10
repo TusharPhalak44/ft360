@@ -876,6 +876,62 @@ export interface UpdateMemberMetadataResponsePayload {
   auditLogId: string;
 }
 
+// =============================================================================
+// Stage 4D-05 — Member Status Lifecycle, Self-Leave & Ownership Transfer Contracts
+// =============================================================================
+
+export interface TransitionMemberStatusRequest {
+  action: MemberStatusTransitionAction;
+  reason: string;
+}
+
+export interface TransitionMemberStatusResponsePayload {
+  membershipId: string;
+  previousStatus: MembershipStatus;
+  currentStatus: MembershipStatus;
+  evictedSessionIds: string[];
+  auditLogId: string;
+}
+
+export interface LeaveWorkspaceRequest {
+  reason?: string;
+}
+
+export interface LeaveWorkspaceResponsePayload {
+  membershipId: string;
+  tenantId: string;
+  status: 'REVOKED';
+  evictedSessionIds: string[];
+  auditLogId: string;
+}
+
+export interface WorkspaceAdminSummary {
+  membershipId: string;
+  userId: string;
+  email: string;
+  fullName: string;
+  membershipType: MembershipType;
+  status: MembershipStatus;
+  isPrimaryOwner: boolean;
+  eligibleForOwnershipTransfer: boolean;
+  roles: RoleSummaryRef[];
+  joinedAt: string | null;
+}
+
+export interface TransferOwnershipRequest {
+  targetMembershipId: string;
+  confirmationSlug: string;
+  reason: string;
+}
+
+export interface TransferOwnershipResponsePayload {
+  previousOwnerMembershipId: string;
+  newOwnerMembershipId: string;
+  tenantId: string;
+  correlationId: string;
+  notificationQueued: boolean;
+}
+
 
 
 

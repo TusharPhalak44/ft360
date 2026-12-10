@@ -150,6 +150,7 @@ describe('Phase 4 Stage 4D-02 — Workspace Invitations & Mail Outbox Integratio
         auth: {
           ...baseConfig.auth,
           devOutboxEnabled: true,
+          rateLimitIpBurstMax: 100,
           mail: {
             ...baseConfig.auth.mail,
             provider: 'sandbox',
@@ -172,6 +173,8 @@ describe('Phase 4 Stage 4D-02 — Workspace Invitations & Mail Outbox Integratio
 
     const rClient = (redisService as unknown as { client: RedisTestClient }).client;
     await waitForRedisReady(rClient);
+    const rlKeys = await rClient.keys('ft360:auth:rl*');
+    if (rlKeys.length > 0) await rClient.del(...rlKeys.map((k) => k.replace(/^ft360:/, '')));
 
     suffix = Date.now().toString(36);
     alphaAdminEmail = `4d02-admin-${suffix}@example.com`;

@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Patch,
+  Post,
   Put,
   Query,
   Req,
@@ -24,6 +25,7 @@ import {
 import type {
   TenantMemberDetailPayload,
   TenantMemberDirectoryPagePayload,
+  TransitionMemberStatusResponsePayload,
   UpdateMemberMetadataResponsePayload,
   UpdateMemberRolesResponsePayload,
 } from '@ft360/shared-types';
@@ -37,6 +39,7 @@ import { TenantPermissionGuard } from '../../common/tenant-permission.guard';
 import {
   ListWorkspaceMembersQueryDto,
   ReplaceWorkspaceMemberRolesDto,
+  TransitionMemberStatusDto,
   UpdateWorkspaceMemberMetadataDto,
 } from './tenant-memberships.dto';
 import { TenantMembershipsService } from './tenant-memberships.service';
@@ -146,5 +149,27 @@ export class TenantMembershipsController {
       });
     }
     return this.tenantMembershipsService.replaceMemberRoles(ctx, membershipId, dto, req);
+  }
+
+  @Post(':membershipId/status')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(TenantMembershipGuard, TenantAdminGuard)
+  @RequirePermissions('tenant:members:manage')
+  @ApiOperation({
+    summary: 'Suspend, reactivate, or revoke a workspace membership and evict tenant sessions',
+  })
+  async transitionWorkspaceMemberStatus(
+    @Req() req: RequestWithVerifiedTenant,
+    @Param('membershipId', new ParseUUIDPipe()) membershipId: string,
+    @Body() dto: TransitionMemberStatusDto,
+  ): Promise<TransitionMemberStatusResponsePayload> {
+    const ctx = req.tenantContext;
+    if (!ctx) {
+      throw new UnauthorizedException({
+        code: 'MISSING_OR_INVALID_AUTH_SESSION',
+        message: 'Verified active organization context is required.',
+      });
+    }
+    return this.tenantMembershipsService.transitionMemberStatus(ctx, membershipId, dto, req);
   }
 }

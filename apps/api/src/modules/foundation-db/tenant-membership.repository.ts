@@ -9,6 +9,7 @@ import type {
   TenantMemberDirectoryItem,
   TenantMembershipEntity,
   TenantStatus,
+  WorkspaceAdminSummary,
 } from '@ft360/shared-types';
 import { isValidUuid } from '../../common/uuid.util';
 import { DatabasePoolService } from '../../database/database-pool.service';
@@ -353,9 +354,21 @@ export class TenantMembershipRepository {
       `SELECT EXISTS (
          SELECT 1
          FROM public.user_role_assignments ura
-         WHERE ura.tenant_id = $1
-           AND ura.membership_id = $2
-           AND public.fn_role_is_protected_admin($1, ura.role_id)
+         INNER JOIN public.roles r
+           ON r.tenant_id = ura.tenant_id AND r.id = ura.role_id
+         WHERE ura.tenant_id = $1::uuid
+           AND ura.membership_id = $2::uuid
+           AND (
+             r.slug = 'tenant_admin'::citext
+             OR EXISTS (
+               SELECT 1
+               FROM public.role_permissions rp
+               INNER JOIN public.permissions p ON p.id = rp.permission_id
+               WHERE rp.tenant_id = r.tenant_id
+                 AND rp.role_id = r.id
+                 AND p.code = 'tenant:admins:manage'
+             )
+           )
        ) AS holds_admin`,
       [tenantId, membershipId],
     );
@@ -394,6 +407,206 @@ export class TenantMembershipRepository {
       ],
     );
     return res.rows[0] ? this.mapMembership(res.rows[0]) : null;
+  }
+
+  async getTenantSlugAndStatus(
+    tx: QueryExecutor,
+    tenantId: string,
+  ): Promise<{ id: string; slug: string; status: TenantStatus } | null> {
+    const res = await tx.query<{ id: string; slug: string; status: TenantStatus }>(
+      `SELECT id, slug::text AS slug, status
+       FROM public.tenants
+       WHERE id = $1::uuid`,
+      [tenantId],
+    );
+    return res.rows[0] ?? null;
+  }
+
+  async countActiveInternalAdmins(tx: QueryExecutor, tenantId: string): Promise<number> {
+    const res = await tx.query<{ cnt: string }>(
+      `SELECT COUNT(DISTINCT tm.id)::text AS cnt
+       FROM public.tenant_memberships tm
+       INNER JOIN public.user_role_assignments ura
+         ON ura.tenant_id = tm.tenant_id AND ura.membership_id = tm.id
+       INNER JOIN public.roles r
+         ON r.tenant_id = ura.tenant_id AND r.id = ura.role_id
+       WHERE tm.tenant_id = $1::uuid
+         AND tm.status = 'ACTIVE'
+         AND tm.membership_type = 'INTERNAL'
+         AND (
+           r.slug = 'tenant_admin'::citext
+           OR EXISTS (
+             SELECT 1
+             FROM public.role_permissions rp
+             INNER JOIN public.permissions p ON p.id = rp.permission_id
+             WHERE rp.tenant_id = r.tenant_id
+               AND rp.role_id = r.id
+               AND p.code = 'tenant:admins:manage'
+           )
+         )`,
+      [tenantId],
+    );
+    return Number.parseInt(res.rows[0]?.cnt ?? '0', 10);
+  }
+
+  async markMembershipSelfLeft(
+    tx: QueryExecutor,
+    tenantId: string,
+    membershipId: string,
+    reason: string | null,
+  ): Promise<TenantMembershipEntity | null> {
+    const res = await tx.query<MembershipRow>(
+      `UPDATE public.tenant_memberships
+          SET status = 'REVOKED',
+              revoked_at = NOW(),
+              status_reason = $3,
+              updated_at = NOW()
+        WHERE tenant_id = $1::uuid
+          AND id = $2::uuid
+          AND status = 'ACTIVE'
+        RETURNING
+          id, tenant_id, user_id, membership_type, status, is_primary_owner,
+          job_title, employee_code, invited_by_user_id, joined_at,
+          suspended_at, revoked_at, status_reason, created_at, updated_at`,
+      [tenantId, membershipId, reason],
+    );
+    return res.rows[0] ? this.mapMembership(res.rows[0]) : null;
+  }
+
+  async listWorkspaceAdmins(
+    tx: QueryExecutor,
+    tenantId: string,
+  ): Promise<WorkspaceAdminSummary[]> {
+    const res = await tx.query<{
+      membership_id: string;
+      user_id: string;
+      email: string;
+      full_name: string;
+      membership_type: MembershipType;
+      status: MembershipStatus;
+      is_primary_owner: boolean;
+      eligible_for_ownership_transfer: boolean;
+      roles_json: RoleSummaryRef[] | null;
+      joined_at: Date | string | null;
+    }>(
+      `SELECT
+         tm.id AS membership_id,
+         tm.user_id,
+         u.email::text AS email,
+         u.full_name,
+         tm.membership_type,
+         tm.status,
+         tm.is_primary_owner,
+         (
+           tm.status = 'ACTIVE'
+           AND tm.membership_type = 'INTERNAL'
+           AND tm.is_primary_owner = FALSE
+           AND EXISTS (
+             SELECT 1
+             FROM public.user_role_assignments ura_ta
+             INNER JOIN public.roles r_ta
+               ON r_ta.tenant_id = ura_ta.tenant_id AND r_ta.id = ura_ta.role_id
+             WHERE ura_ta.tenant_id = tm.tenant_id
+               AND ura_ta.membership_id = tm.id
+               AND r_ta.slug = 'tenant_admin'::citext
+           )
+         ) AS eligible_for_ownership_transfer,
+         COALESCE(
+           (
+             SELECT jsonb_agg(
+               jsonb_build_object(
+                 'roleId', r.id,
+                 'slug', r.slug::text,
+                 'name', r.name,
+                 'isSystemRole', r.is_system_role
+               )
+               ORDER BY r.slug ASC
+             )
+             FROM public.user_role_assignments ura
+             INNER JOIN public.roles r
+               ON r.tenant_id = ura.tenant_id AND r.id = ura.role_id
+             WHERE ura.tenant_id = tm.tenant_id
+               AND ura.membership_id = tm.id
+           ),
+           '[]'::jsonb
+         ) AS roles_json,
+         tm.joined_at
+       FROM public.tenant_memberships tm
+       INNER JOIN public.users u
+         ON u.id = tm.user_id
+       WHERE tm.tenant_id = $1::uuid
+         AND tm.status = 'ACTIVE'
+         AND u.status = 'ACTIVE'
+         AND EXISTS (
+           SELECT 1
+           FROM public.user_role_assignments ura_adm
+           INNER JOIN public.roles r_adm
+             ON r_adm.tenant_id = ura_adm.tenant_id AND r_adm.id = ura_adm.role_id
+           WHERE ura_adm.tenant_id = tm.tenant_id
+             AND ura_adm.membership_id = tm.id
+             AND (
+               r_adm.slug = 'tenant_admin'::citext
+               OR EXISTS (
+                 SELECT 1
+                 FROM public.role_permissions rp_adm
+                 INNER JOIN public.permissions p_adm ON p_adm.id = rp_adm.permission_id
+                 WHERE rp_adm.tenant_id = r_adm.tenant_id
+                   AND rp_adm.role_id = r_adm.id
+                   AND p_adm.code = 'tenant:admins:manage'
+               )
+             )
+         )
+       ORDER BY tm.is_primary_owner DESC, tm.joined_at ASC NULLS LAST`,
+      [tenantId],
+    );
+
+    return res.rows.map((r) => ({
+      membershipId: r.membership_id,
+      userId: r.user_id,
+      email: r.email,
+      fullName: r.full_name,
+      membershipType: r.membership_type,
+      status: r.status,
+      isPrimaryOwner: r.is_primary_owner,
+      eligibleForOwnershipTransfer: r.eligible_for_ownership_transfer,
+      roles: r.roles_json ?? [],
+      joinedAt: r.joined_at ? toIso(r.joined_at) : null,
+    }));
+  }
+
+  async transferPrimaryOwner(
+    tx: QueryExecutor,
+    input: {
+      tenantId: string;
+      targetMembershipId: string;
+      reason: string;
+      correlationId: string;
+      ipAddress?: string | null;
+      userAgent?: string | null;
+    },
+  ): Promise<{ previousOwnerMembershipId: string; newOwnerMembershipId: string }> {
+    const res = await tx.query<{
+      previous_owner_membership_id: string;
+      new_owner_membership_id: string;
+    }>(
+      `SELECT previous_owner_membership_id, new_owner_membership_id
+       FROM public.fn_tenant_transfer_primary_owner(
+         $1::uuid, $2::uuid, $3::varchar(500), $4::uuid, $5::inet, $6::varchar(512)
+       )`,
+      [
+        input.tenantId,
+        input.targetMembershipId,
+        input.reason,
+        input.correlationId,
+        input.ipAddress ?? null,
+        input.userAgent ?? null,
+      ],
+    );
+    const row = res.rows[0];
+    return {
+      previousOwnerMembershipId: row.previous_owner_membership_id,
+      newOwnerMembershipId: row.new_owner_membership_id,
+    };
   }
 
   async evictMemberSessionsInTenant(
