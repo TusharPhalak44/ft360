@@ -150,6 +150,7 @@ describe('Phase 4 Stage 4D-02 — Workspace Invitations & Mail Outbox Integratio
         auth: {
           ...baseConfig.auth,
           devOutboxEnabled: true,
+          rateLimitIpBurstMax: 100,
           mail: {
             ...baseConfig.auth.mail,
             provider: 'sandbox',
