@@ -30,6 +30,7 @@ import { extractClientIp, extractUserAgent } from '../../common/http-cookie.util
 import type { RequestWithAuthSession } from '../../common/jwt-auth.guard';
 import { isValidUuid } from '../../common/uuid.util';
 import { APP_CONFIG, type AppEnvConfig } from '../../config/env.config';
+import type { QueryExecutor } from '../../database/database.types';
 import { TenantTransactionManager } from '../../database/tenant-transaction.manager';
 import { AuthMailOutboxService } from '../auth/auth-mail-outbox.service';
 import { PasswordHashService } from '../auth/password-hash.service';
@@ -132,66 +133,93 @@ export class TenantInvitationsService {
     };
   }
 
+  async issueInvitationInTransaction(
+    tx: QueryExecutor,
+    ctx: VerifiedTenantContext,
+    dto: CreateInvitationDto,
+    clientMeta: { ipAddress: string | null; userAgent: string | null },
+  ): Promise<{
+    invitation: TenantInvitationSummary;
+    auditLogId: string;
+    outboxId: string;
+    rawToken: string;
+  }> {
+    const secret = this.tokenService.generateOpaqueSecret();
+    const normalizedEmail = dto.email.trim().toLowerCase();
+    const sealedToken = this.mailOutbox.sealInvitationToken(secret.rawToken, normalizedEmail);
+
+    try {
+      const issued = await this.repo.issueOrResendInvitation(tx, {
+        tenantId: ctx.tenantId,
+        email: normalizedEmail,
+        membershipType: dto.membershipType ?? 'INTERNAL',
+        targetRoleId: dto.targetRoleId.trim().toLowerCase(),
+        jobTitle: dto.jobTitle?.trim() || null,
+        tokenHashHex: secret.tokenHashHex,
+        correlationId: ctx.correlationId,
+        ipAddress: clientMeta.ipAddress,
+        userAgent: clientMeta.userAgent,
+      });
+
+      const outboxId = await this.repo.enqueueInvitationEmailOutbox(tx, {
+        tenantId: ctx.tenantId,
+        invitationId: issued.invitation.id,
+        recipientEmail: issued.invitation.invitedEmail,
+        recipientDisplayName: issued.invitation.invitedEmail,
+        encryptedActionToken: sealedToken,
+        maxAttempts: this.config.auth.mail.maxAttempts,
+        correlationId: ctx.correlationId,
+      });
+
+      return {
+        invitation: issued.invitation,
+        auditLogId: issued.auditLogId,
+        outboxId,
+        rawToken: secret.rawToken,
+      };
+    } catch (err) {
+      this.rethrowMappedPgError(err);
+    }
+  }
+
+  async dispatchPreparedInvitation(
+    ctx: VerifiedTenantContext,
+    prepared: {
+      invitation: TenantInvitationSummary;
+      auditLogId: string;
+      outboxId: string;
+      rawToken: string;
+    },
+  ): Promise<IssueInvitationResponsePayload> {
+    const dispatched = await this.mailOutbox.dispatchEnqueuedInvitation({
+      outboxId: prepared.outboxId,
+      recipientEmail: prepared.invitation.invitedEmail,
+      rawToken: prepared.rawToken,
+      expiresAtIso: prepared.invitation.expiresAt,
+      correlationId: ctx.correlationId,
+    });
+
+    return {
+      invitation: prepared.invitation,
+      outboxId: dispatched.outboxId,
+      queuedToWorker: dispatched.queuedToWorker,
+      auditLogId: prepared.auditLogId,
+    };
+  }
+
   async createInvitation(
     ctx: VerifiedTenantContext,
     dto: CreateInvitationDto,
     req: RequestWithAuthSession,
   ): Promise<IssueInvitationResponsePayload> {
-    const secret = this.tokenService.generateOpaqueSecret();
-    const normalizedEmail = dto.email.trim().toLowerCase();
-    const sealedToken = this.mailOutbox.sealInvitationToken(secret.rawToken, normalizedEmail);
-    const ip = extractClientIp(req);
-    const ua = extractUserAgent(req);
+    const ipAddress = extractClientIp(req);
+    const userAgent = extractUserAgent(req);
 
-    let result: { invitation: TenantInvitationSummary; auditLogId: string; outboxId: string };
-    try {
-      result = await this.txManager.withVerifiedMemberTransaction(ctx, async (tx) => {
-        const issued = await this.repo.issueOrResendInvitation(tx, {
-          tenantId: ctx.tenantId,
-          email: normalizedEmail,
-          membershipType: dto.membershipType ?? 'INTERNAL',
-          targetRoleId: dto.targetRoleId.trim().toLowerCase(),
-          jobTitle: dto.jobTitle?.trim() || null,
-          tokenHashHex: secret.tokenHashHex,
-          correlationId: ctx.correlationId,
-          ipAddress: ip,
-          userAgent: ua,
-        });
+    const prepared = await this.txManager.withVerifiedMemberTransaction(ctx, (tx) =>
+      this.issueInvitationInTransaction(tx, ctx, dto, { ipAddress, userAgent }),
+    );
 
-        const outboxId = await this.repo.enqueueInvitationEmailOutbox(tx, {
-          tenantId: ctx.tenantId,
-          invitationId: issued.invitation.id,
-          recipientEmail: issued.invitation.invitedEmail,
-          recipientDisplayName: issued.invitation.invitedEmail,
-          encryptedActionToken: sealedToken,
-          maxAttempts: this.config.auth.mail.maxAttempts,
-          correlationId: ctx.correlationId,
-        });
-
-        return {
-          invitation: issued.invitation,
-          auditLogId: issued.auditLogId,
-          outboxId,
-        };
-      });
-    } catch (err) {
-      this.rethrowMappedPgError(err);
-    }
-
-    const dispatched = await this.mailOutbox.dispatchEnqueuedInvitation({
-      outboxId: result.outboxId,
-      recipientEmail: result.invitation.invitedEmail,
-      rawToken: secret.rawToken,
-      expiresAtIso: result.invitation.expiresAt,
-      correlationId: ctx.correlationId,
-    });
-
-    return {
-      invitation: result.invitation,
-      outboxId: dispatched.outboxId,
-      queuedToWorker: dispatched.queuedToWorker,
-      auditLogId: result.auditLogId,
-    };
+    return this.dispatchPreparedInvitation(ctx, prepared);
   }
 
   async resendInvitation(

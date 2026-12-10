@@ -1,10 +1,13 @@
 import {
+  Body,
   Controller,
   Get,
   HttpCode,
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
+  Put,
   Query,
   Req,
   UnauthorizedException,
@@ -21,14 +24,21 @@ import {
 import type {
   TenantMemberDetailPayload,
   TenantMemberDirectoryPagePayload,
+  UpdateMemberMetadataResponsePayload,
+  UpdateMemberRolesResponsePayload,
 } from '@ft360/shared-types';
 import { RequirePermissions } from '../../common/auth.decorators';
+import { TenantAdminGuard } from '../../common/tenant-admin.guard';
 import {
   TenantMembershipGuard,
   type RequestWithVerifiedTenant,
 } from '../../common/tenant-membership.guard';
 import { TenantPermissionGuard } from '../../common/tenant-permission.guard';
-import { ListWorkspaceMembersQueryDto } from './tenant-memberships.dto';
+import {
+  ListWorkspaceMembersQueryDto,
+  ReplaceWorkspaceMemberRolesDto,
+  UpdateWorkspaceMemberMetadataDto,
+} from './tenant-memberships.dto';
 import { TenantMembershipsService } from './tenant-memberships.service';
 
 @ApiTags('Tenant Memberships (Workspace Plane)')
@@ -92,5 +102,49 @@ export class TenantMembershipsController {
       });
     }
     return this.tenantMembershipsService.getWorkspaceMemberDetail(ctx, membershipId);
+  }
+
+  @Patch(':membershipId')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(TenantMembershipGuard, TenantAdminGuard)
+  @RequirePermissions('tenant:members:manage')
+  @ApiOperation({
+    summary: 'Update workspace member metadata (jobTitle, employeeCode, membershipType)',
+  })
+  async updateWorkspaceMemberMetadata(
+    @Req() req: RequestWithVerifiedTenant,
+    @Param('membershipId', new ParseUUIDPipe()) membershipId: string,
+    @Body() dto: UpdateWorkspaceMemberMetadataDto,
+  ): Promise<UpdateMemberMetadataResponsePayload> {
+    const ctx = req.tenantContext;
+    if (!ctx) {
+      throw new UnauthorizedException({
+        code: 'MISSING_OR_INVALID_AUTH_SESSION',
+        message: 'Verified active organization context is required.',
+      });
+    }
+    return this.tenantMembershipsService.updateMemberMetadata(ctx, membershipId, dto);
+  }
+
+  @Put(':membershipId/roles')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(TenantMembershipGuard, TenantAdminGuard)
+  @RequirePermissions('tenant:roles:assign')
+  @ApiOperation({
+    summary: 'Atomically replace assigned roles for an active workspace member',
+  })
+  async replaceWorkspaceMemberRoles(
+    @Req() req: RequestWithVerifiedTenant,
+    @Param('membershipId', new ParseUUIDPipe()) membershipId: string,
+    @Body() dto: ReplaceWorkspaceMemberRolesDto,
+  ): Promise<UpdateMemberRolesResponsePayload> {
+    const ctx = req.tenantContext;
+    if (!ctx) {
+      throw new UnauthorizedException({
+        code: 'MISSING_OR_INVALID_AUTH_SESSION',
+        message: 'Verified active organization context is required.',
+      });
+    }
+    return this.tenantMembershipsService.replaceMemberRoles(ctx, membershipId, dto, req);
   }
 }

@@ -326,6 +326,76 @@ export class TenantMembershipRepository {
     };
   }
 
+  async lockMembershipForUpdate(
+    tx: QueryExecutor,
+    tenantId: string,
+    membershipId: string,
+  ): Promise<TenantMembershipEntity | null> {
+    const res = await tx.query<MembershipRow>(
+      `SELECT
+         id, tenant_id, user_id, membership_type, status, is_primary_owner,
+         job_title, employee_code, invited_by_user_id, joined_at,
+         suspended_at, revoked_at, status_reason, created_at, updated_at
+       FROM public.tenant_memberships
+       WHERE tenant_id = $1 AND id = $2
+       FOR UPDATE`,
+      [tenantId, membershipId],
+    );
+    return res.rows[0] ? this.mapMembership(res.rows[0]) : null;
+  }
+
+  async membershipHoldsProtectedAdminRole(
+    tx: QueryExecutor,
+    tenantId: string,
+    membershipId: string,
+  ): Promise<boolean> {
+    const res = await tx.query<{ holds_admin: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM public.user_role_assignments ura
+         WHERE ura.tenant_id = $1
+           AND ura.membership_id = $2
+           AND public.fn_role_is_protected_admin($1, ura.role_id)
+       ) AS holds_admin`,
+      [tenantId, membershipId],
+    );
+    return Boolean(res.rows[0]?.holds_admin);
+  }
+
+  async updateMembershipMetadata(
+    tx: QueryExecutor,
+    input: {
+      tenantId: string;
+      membershipId: string;
+      jobTitle?: string | null;
+      employeeCode?: string | null;
+      membershipType?: MembershipType;
+    },
+  ): Promise<TenantMembershipEntity | null> {
+    const res = await tx.query<MembershipRow>(
+      `UPDATE public.tenant_memberships
+          SET job_title = CASE WHEN $3::boolean THEN $4 ELSE job_title END,
+              employee_code = CASE WHEN $5::boolean THEN $6 ELSE employee_code END,
+              membership_type = COALESCE($7, membership_type),
+              updated_at = NOW()
+        WHERE tenant_id = $1 AND id = $2
+        RETURNING
+          id, tenant_id, user_id, membership_type, status, is_primary_owner,
+          job_title, employee_code, invited_by_user_id, joined_at,
+          suspended_at, revoked_at, status_reason, created_at, updated_at`,
+      [
+        input.tenantId,
+        input.membershipId,
+        input.jobTitle !== undefined,
+        input.jobTitle ?? null,
+        input.employeeCode !== undefined,
+        input.employeeCode ?? null,
+        input.membershipType ?? null,
+      ],
+    );
+    return res.rows[0] ? this.mapMembership(res.rows[0]) : null;
+  }
+
   async evictMemberSessionsInTenant(
     tx: QueryExecutor,
     tenantId: string,

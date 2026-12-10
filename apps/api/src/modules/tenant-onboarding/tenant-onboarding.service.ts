@@ -1,18 +1,25 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type {
   CompleteOnboardingPayload,
+  IssueInvitationResponsePayload,
   OnboardingStep,
   OnboardingStepId,
+  TenantInvitationSummary,
   TenantOnboardingStatePayload,
   VerifiedTenantContext,
 } from '@ft360/shared-types';
+import { extractClientIp, extractUserAgent } from '../../common/http-cookie.util';
+import type { RequestWithAuthSession } from '../../common/jwt-auth.guard';
 import { TenantTransactionManager } from '../../database/tenant-transaction.manager';
 import { TenantAuditService } from '../tenant-audit/tenant-audit.service';
+import { TenantInvitationsService } from '../tenant-invitations/tenant-invitations.service';
 import type { CompleteOnboardingDto, UpdateOnboardingStepDto } from './tenant-onboarding.dto';
 import {
   TenantOnboardingRepository,
@@ -26,6 +33,7 @@ export class TenantOnboardingService {
     private readonly repo: TenantOnboardingRepository,
     private readonly txManager: TenantTransactionManager,
     private readonly auditService: TenantAuditService,
+    @Optional() private readonly invitationsService?: TenantInvitationsService,
   ) {}
 
   async getOnboardingState(ctx: VerifiedTenantContext): Promise<TenantOnboardingStatePayload> {
@@ -45,6 +53,7 @@ export class TenantOnboardingService {
     ctx: VerifiedTenantContext,
     stepId: OnboardingStepId,
     dto: UpdateOnboardingStepDto,
+    req?: RequestWithAuthSession,
   ): Promise<TenantOnboardingStatePayload> {
     if (stepId === 'org-profile' || stepId === 'org-settings') {
       if (dto.skipped === true) {
@@ -52,6 +61,35 @@ export class TenantOnboardingService {
           code: 'REQUIRED_ONBOARDING_STEP',
           message: `Onboarding step "${stepId}" is mandatory and cannot be skipped.`,
         });
+      }
+    }
+
+    const inviteItems = dto.invitations ?? [];
+    if (stepId !== 'team-invites' && inviteItems.length > 0) {
+      throw new BadRequestException({
+        code: 'INVITATIONS_ONLY_ALLOWED_ON_TEAM_INVITES_STEP',
+        message: 'invitations may only be supplied on the team-invites onboarding step.',
+      });
+    }
+
+    if (stepId === 'team-invites' && dto.skipped === true && inviteItems.length > 0) {
+      throw new BadRequestException({
+        code: 'CANNOT_SKIP_WITH_INVITATIONS',
+        message: 'Cannot skip team-invites step while submitting invitations.',
+      });
+    }
+
+    if (inviteItems.length > 0) {
+      const seenEmails = new Set<string>();
+      for (const item of inviteItems) {
+        const normalizedEmail = item.email.trim().toLowerCase();
+        if (seenEmails.has(normalizedEmail)) {
+          throw new BadRequestException({
+            code: 'DUPLICATE_INVITATION_EMAIL_IN_BATCH',
+            message: `Duplicate invitation email "${normalizedEmail}" in team-invites batch.`,
+          });
+        }
+        seenEmails.add(normalizedEmail);
       }
     }
 
@@ -86,7 +124,12 @@ export class TenantOnboardingService {
       }
     }
 
-    return this.txManager.withVerifiedMemberTransaction(ctx, async (tx) => {
+    const clientMeta = {
+      ipAddress: req ? extractClientIp(req) : null,
+      userAgent: req ? extractUserAgent(req) : null,
+    };
+
+    const txResult = await this.txManager.withVerifiedMemberTransaction(ctx, async (tx) => {
       const current = await this.repo.getOnboardingState(tx, ctx.tenantId);
       if (!current) {
         throw new NotFoundException({
@@ -100,6 +143,28 @@ export class TenantOnboardingService {
           code: 'ONBOARDING_VERSION_CONFLICT',
           message: 'Onboarding state has been updated by another process. Please reload.',
         });
+      }
+
+      const preparedInvites: Array<{
+        invitation: TenantInvitationSummary;
+        auditLogId: string;
+        outboxId: string;
+        rawToken: string;
+      }> = [];
+
+      if (stepId === 'team-invites' && dto.skipped !== true && inviteItems.length > 0) {
+        if (!this.invitationsService) {
+          throw new Error('TenantInvitationsService is required to emit onboarding invitations');
+        }
+        for (const item of inviteItems) {
+          const prepared = await this.invitationsService.issueInvitationInTransaction(
+            tx,
+            ctx,
+            item,
+            clientMeta,
+          );
+          preparedInvites.push(prepared);
+        }
       }
 
       const updated = await this.repo.updateStep(
@@ -125,11 +190,25 @@ export class TenantOnboardingService {
           skipped: Boolean(dto.skipped),
           nextStep: fields.nextStep,
           version: updated.version,
+          emittedInvitationCount: preparedInvites.length,
         },
       });
 
-      return this.mapRowToPayload(updated);
+      return { updated, preparedInvites };
     });
+
+    const payload = this.mapRowToPayload(txResult.updated);
+    if (txResult.preparedInvites.length > 0 && this.invitationsService) {
+      const emittedInvitations: IssueInvitationResponsePayload[] = [];
+      for (const prepared of txResult.preparedInvites) {
+        emittedInvitations.push(
+          await this.invitationsService.dispatchPreparedInvitation(ctx, prepared),
+        );
+      }
+      payload.emittedInvitations = emittedInvitations;
+    }
+
+    return payload;
   }
 
   async completeOnboarding(
