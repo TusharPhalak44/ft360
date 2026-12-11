@@ -1,15 +1,20 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
+import { WorkerDatabasePoolService } from '../../database/worker-database-pool.service';
+import { EventDispatcher } from './event-dispatcher.service';
 import {
   PLATFORM_EVENT_QUEUE,
   PLATFORM_SCHEDULED_MAINTENANCE_QUEUE,
 } from './event-interfaces';
+import { IdempotencyRepository } from './idempotency.repository';
 import {
   OutboxRelayWorkerService,
   ScheduledMaintenanceProcessor,
 } from './outbox-relay.worker';
 import { PlatformEventsModule } from './platform-events.module';
 import { ScheduledInvitationExpiryService } from './scheduled-invitation-expiry.service';
+import { WorkerOutboxRepository } from './worker-outbox.repository';
+import { WorkerTransactionHelper } from './worker-transaction.helper';
 
 @Module({
   imports: [
@@ -20,11 +25,21 @@ import { ScheduledInvitationExpiryService } from './scheduled-invitation-expiry.
     ),
   ],
   providers: [
+    WorkerDatabasePoolService,
+    WorkerTransactionHelper,
+    WorkerOutboxRepository,
+    IdempotencyRepository,
+    EventDispatcher,
     ScheduledInvitationExpiryService,
     OutboxRelayWorkerService,
     ScheduledMaintenanceProcessor,
   ],
   exports: [
+    WorkerDatabasePoolService,
+    WorkerTransactionHelper,
+    WorkerOutboxRepository,
+    IdempotencyRepository,
+    EventDispatcher,
     ScheduledInvitationExpiryService,
     OutboxRelayWorkerService,
   ],

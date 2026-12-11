@@ -53,6 +53,7 @@ jobs:
       SWAGGER_ENABLED: 'true'
       DATABASE_MIGRATOR_URL: postgresql://ft360_migrator:ci_migrator_pw@127.0.0.1:5433/ft360_ci
       DATABASE_APP_URL: postgresql://ft360_app:ci_app_pw@127.0.0.1:5433/ft360_ci
+      DATABASE_WORKER_URL: postgresql://ft360_worker:ci_worker_pw@127.0.0.1:5433/ft360_ci
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: 6379
       REDIS_PASSWORD: ''
@@ -89,10 +90,11 @@ jobs:
             await client.query(`
               CREATE ROLE ft360_migrator WITH LOGIN PASSWORD 'ci_migrator_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
               CREATE ROLE ft360_app WITH LOGIN PASSWORD 'ci_app_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
+              CREATE ROLE ft360_worker WITH LOGIN PASSWORD 'ci_worker_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
               REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-              GRANT CONNECT ON DATABASE ft360_ci TO ft360_migrator, ft360_app;
+              GRANT CONNECT ON DATABASE ft360_ci TO ft360_migrator, ft360_app, ft360_worker;
               GRANT USAGE, CREATE ON SCHEMA public TO ft360_migrator;
-              GRANT USAGE ON SCHEMA public TO ft360_app;
+              GRANT USAGE ON SCHEMA public TO ft360_app, ft360_worker;
               CREATE EXTENSION IF NOT EXISTS citext;
               CREATE EXTENSION IF NOT EXISTS pgcrypto;
               CREATE EXTENSION IF NOT EXISTS pg_trgm;

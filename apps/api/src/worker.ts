@@ -1,8 +1,8 @@
 import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { DatabasePoolService } from './database/database-pool.service';
 import { RedisService } from './cache/redis.service';
+import { WorkerDatabasePoolService } from './database/worker-database-pool.service';
 import { WorkerModule } from './worker.module';
 
 async function bootstrapWorker(): Promise<void> {
@@ -12,11 +12,11 @@ async function bootstrapWorker(): Promise<void> {
   });
   app.enableShutdownHooks();
 
-  const dbPool = app.get(DatabasePoolService);
+  const workerDbPool = app.get(WorkerDatabasePoolService);
   const redis = app.get(RedisService);
 
   const [dbHealth, redisHealth] = await Promise.all([
-    dbPool.getHealth(),
+    workerDbPool.getHealth(),
     redis.getHealth(),
   ]);
 

@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { DatabasePoolService } from '../../database/database-pool.service';
+import { WorkerDatabasePoolService } from '../../database/worker-database-pool.service';
 
 export interface InvitationExpirySweepResult {
   readonly expiredCount: number;
@@ -10,7 +10,7 @@ export interface InvitationExpirySweepResult {
 export class ScheduledInvitationExpiryService {
   private readonly logger = new Logger(ScheduledInvitationExpiryService.name);
 
-  constructor(private readonly dbPool: DatabasePoolService) {}
+  constructor(private readonly workerDbPool: WorkerDatabasePoolService) {}
 
   /**
    * Executes the existing PostgreSQL 0010 routine `fn_tenant_expire_stale_invitations`
@@ -22,7 +22,7 @@ export class ScheduledInvitationExpiryService {
     tenantId: string | null = null,
   ): Promise<InvitationExpirySweepResult> {
     const boundedBatch = Math.max(1, Math.min(batchSize, 500));
-    const client = await this.dbPool.connectClient();
+    const client = await this.workerDbPool.connectClient();
     let inTransaction = false;
     let destroyClient = false;
 

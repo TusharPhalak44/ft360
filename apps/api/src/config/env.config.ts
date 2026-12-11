@@ -568,3 +568,105 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppEnvConfi
 }
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
+
+export interface WorkerDatabaseConfig {
+  readonly workerUrl: string;
+  readonly expectedRole: string;
+  readonly poolMin: number;
+  readonly poolMax: number;
+  readonly idleTimeoutMs: number;
+  readonly connectionTimeoutMs: number;
+  readonly statementTimeoutMs: number;
+}
+
+/**
+ * Loads isolated database connection settings exclusively for the standalone
+ * background worker process (`apps/api/src/worker.ts`).
+ *
+ * Intentionally NOT part of `AppEnvConfig.database` so HTTP API and frontend
+ * configurations never receive worker database credentials.
+ */
+export function loadWorkerDatabaseConfig(
+  env: Record<string, string | undefined> = process.env,
+): WorkerDatabaseConfig {
+  const nodeEnv = env.NODE_ENV?.trim() || 'development';
+  const expectedRole = env.DB_WORKER_USER?.trim() || 'ft360_worker';
+  const rawWorkerUrl = env.DATABASE_WORKER_URL?.trim();
+
+  let workerUrl: string;
+  if (rawWorkerUrl) {
+    workerUrl = rawWorkerUrl;
+  } else {
+    if (nodeEnv === 'production') {
+      throw new Error(
+        'Missing required environment variable: DATABASE_WORKER_URL for background worker startup.',
+      );
+    }
+    const appUrl = env.DATABASE_APP_URL?.trim();
+    if (!appUrl) {
+      throw new Error(
+        'Missing required environment variable: DATABASE_WORKER_URL (and DATABASE_APP_URL fallback host unavailable).',
+      );
+    }
+    const parsedApp = new URL(appUrl);
+    const workerPw = env.DB_WORKER_PASSWORD?.trim() || 'change_me_local_worker_pw';
+    parsedApp.username = encodeURIComponent(expectedRole);
+    parsedApp.password = encodeURIComponent(workerPw);
+    workerUrl = parsedApp.toString();
+  }
+
+  let parsedWorker: URL;
+  try {
+    parsedWorker = new URL(workerUrl);
+  } catch {
+    throw new Error('Invalid DATABASE_WORKER_URL: expected valid PostgreSQL connection URI.');
+  }
+
+  const workerUsername = decodeURIComponent(parsedWorker.username);
+  if (workerUsername !== expectedRole) {
+    throw new Error(
+      `Security violation: DATABASE_WORKER_URL must connect as "${expectedRole}", not "${workerUsername || '<empty>'}".`,
+    );
+  }
+
+  const appUrl = env.DATABASE_APP_URL?.trim();
+  if (appUrl) {
+    const parsedApp = new URL(appUrl);
+    if (workerUrl === appUrl || decodeURIComponent(parsedApp.username) === workerUsername) {
+      throw new Error(
+        'Security violation: DATABASE_WORKER_URL and DATABASE_APP_URL must not share the same database role or credentials.',
+      );
+    }
+  }
+
+  const migratorUrl = env.DATABASE_MIGRATOR_URL?.trim();
+  if (migratorUrl) {
+    const parsedMigrator = new URL(migratorUrl);
+    if (
+      workerUrl === migratorUrl ||
+      decodeURIComponent(parsedMigrator.username) === workerUsername
+    ) {
+      throw new Error(
+        'Security violation: DATABASE_WORKER_URL and DATABASE_MIGRATOR_URL must not share the same database role or credentials.',
+      );
+    }
+  }
+
+  return {
+    workerUrl,
+    expectedRole,
+    poolMin: parsePositiveInt(env.DB_POOL_MIN, 2, 'DB_POOL_MIN'),
+    poolMax: parsePositiveInt(env.DB_POOL_MAX, 20, 'DB_POOL_MAX'),
+    idleTimeoutMs: parsePositiveInt(env.DB_IDLE_TIMEOUT_MS, 30000, 'DB_IDLE_TIMEOUT_MS'),
+    connectionTimeoutMs: parsePositiveInt(
+      env.DB_CONNECTION_TIMEOUT_MS,
+      5000,
+      'DB_CONNECTION_TIMEOUT_MS',
+    ),
+    statementTimeoutMs: parsePositiveInt(
+      env.DB_STATEMENT_TIMEOUT_MS,
+      15000,
+      'DB_STATEMENT_TIMEOUT_MS',
+    ),
+  };
+}

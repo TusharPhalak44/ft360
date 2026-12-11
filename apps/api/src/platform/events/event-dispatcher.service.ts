@@ -7,7 +7,8 @@ import type {
   OutboxEventRecord,
 } from './event-interfaces';
 import { IdempotencyRepository } from './idempotency.repository';
-import { OutboxRepository, toDomainEventEnvelope } from './outbox.repository';
+import { toDomainEventEnvelope } from './outbox.repository';
+import { WorkerOutboxRepository } from './worker-outbox.repository';
 
 export function computeExponentialBackoffSeconds(
   attemptCount: number,
@@ -23,7 +24,7 @@ export class EventDispatcher {
   private readonly logger = new Logger(EventDispatcher.name);
 
   constructor(
-    private readonly outboxRepository: OutboxRepository,
+    private readonly outboxRepository: WorkerOutboxRepository,
     private readonly idempotencyRepository: IdempotencyRepository,
     private readonly consumerRegistry: ConsumerRegistry,
   ) {}

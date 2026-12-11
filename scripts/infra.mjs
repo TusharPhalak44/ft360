@@ -126,6 +126,8 @@ async function ensureLocalPostgres(env) {
   const migratorPw = env.DB_MIGRATOR_PASSWORD || 'change_me_local_migrator_pw';
   const appUser = env.DB_APP_USER || 'ft360_app';
   const appPw = env.DB_APP_PASSWORD || 'change_me_local_app_pw';
+  const workerUser = env.DB_WORKER_USER || 'ft360_worker';
+  const workerPw = env.DB_WORKER_PASSWORD || 'change_me_local_worker_pw';
 
   fs.mkdirSync(LOCAL_INFRA_DIR, { recursive: true });
 
@@ -217,13 +219,19 @@ async function ensureLocalPostgres(env) {
       ELSE
         ALTER ROLE ${appUser} WITH LOGIN PASSWORD '${appPw}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
       END IF;
+
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${workerUser}') THEN
+        CREATE ROLE ${workerUser} WITH LOGIN PASSWORD '${workerPw}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
+      ELSE
+        ALTER ROLE ${workerUser} WITH LOGIN PASSWORD '${workerPw}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
+      END IF;
     END
     $$;
 
     REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-    GRANT CONNECT ON DATABASE ${dbName} TO ${migratorUser}, ${appUser};
+    GRANT CONNECT ON DATABASE ${dbName} TO ${migratorUser}, ${appUser}, ${workerUser};
     GRANT USAGE, CREATE ON SCHEMA public TO ${migratorUser};
-    GRANT USAGE ON SCHEMA public TO ${appUser};
+    GRANT USAGE ON SCHEMA public TO ${appUser}, ${workerUser};
 
     CREATE EXTENSION IF NOT EXISTS citext;
     CREATE EXTENSION IF NOT EXISTS pgcrypto;

@@ -7,6 +7,7 @@ import { AppModule } from '../../src/app.module';
 import { APP_CONFIG, loadAppConfig, type AppEnvConfig } from '../../src/config/env.config';
 import { DatabasePoolService } from '../../src/database/database-pool.service';
 import { TenantTransactionManager } from '../../src/database/tenant-transaction.manager';
+import { WorkerDatabasePoolService } from '../../src/database/worker-database-pool.service';
 import {
   ConsumerRegistry,
   EventDispatcher,
@@ -15,6 +16,7 @@ import {
   OutboxRepository,
   PlatformDomainEventPublisher,
   ScheduledInvitationExpiryService,
+  WorkerOutboxRepository,
   type EventConsumer,
 } from '../../src/platform/events';
 import { WorkerModule } from '../../src/worker.module';
@@ -31,6 +33,7 @@ describe('Platform P2 — Transactional Outbox, Worker, Idempotency & RLS (Integ
   let dbPool: DatabasePoolService;
   let publisher: PlatformDomainEventPublisher;
   let outboxRepo: OutboxRepository;
+  let workerOutboxRepo: WorkerOutboxRepository;
   let idempotencyRepo: IdempotencyRepository;
   let consumerRegistry: ConsumerRegistry;
   let dispatcher: EventDispatcher;
@@ -62,6 +65,7 @@ describe('Platform P2 — Transactional Outbox, Worker, Idempotency & RLS (Integ
     dbPool = workerApp.get(DatabasePoolService);
     publisher = workerApp.get(PlatformDomainEventPublisher);
     outboxRepo = workerApp.get(OutboxRepository);
+    workerOutboxRepo = workerApp.get(WorkerOutboxRepository);
     idempotencyRepo = workerApp.get(IdempotencyRepository);
     consumerRegistry = workerApp.get(ConsumerRegistry);
     dispatcher = workerApp.get(EventDispatcher);
@@ -216,8 +220,8 @@ describe('Platform P2 — Transactional Outbox, Worker, Idempotency & RLS (Integ
     );
 
     const [claimA, claimB] = await Promise.all([
-      outboxRepo.claimBatch('worker-a', 1, 60),
-      outboxRepo.claimBatch('worker-b', 1, 60),
+      workerOutboxRepo.claimBatch('worker-a', 1, 60),
+      workerOutboxRepo.claimBatch('worker-b', 1, 60),
     ]);
 
     expect(claimA).toHaveLength(1);
@@ -231,7 +235,7 @@ describe('Platform P2 — Transactional Outbox, Worker, Idempotency & RLS (Integ
       [claimA[0].id],
     );
 
-    const reclaimed = await outboxRepo.claimBatch('worker-recovery', 5, 60);
+    const reclaimed = await workerOutboxRepo.claimBatch('worker-recovery', 5, 60);
     expect(reclaimed.some((r) => r.id === claimA[0].id)).toBe(true);
   });
 
@@ -303,7 +307,7 @@ describe('Platform P2 — Transactional Outbox, Worker, Idempotency & RLS (Integ
     expect(flakyCalls).toHaveLength(2);
 
     failAlways = false;
-    const replayed = await outboxRepo.replayEvent(saved.id);
+    const replayed = await workerOutboxRepo.replayEvent(saved.id);
     expect(replayed).toBe(true);
 
     const attempt3 = await dispatcher.pollAndDispatchBatch('worker-replay', 10, 60);
@@ -440,64 +444,111 @@ describe('Platform P2 — Transactional Outbox, Worker, Idempotency & RLS (Integ
     });
   });
 
-  it('rejects unauthorized HTTP/tenant-scoped calls to SECURITY DEFINER worker routines (42501)', async () => {
+  it('enforces genuine PostgreSQL role separation between ft360_app, ft360_worker, and ft360_migrator', async () => {
     const fakeId = randomUUID();
 
-    // Unscoped HTTP pool (no app.is_platform_worker) must fail closed
-    await expect(
-      dbPool.queryUnscoped(`SELECT * FROM public.fn_platform_claim_outbox_events('rogue', 5, 30)`),
-    ).rejects.toThrow(/PLATFORM_WORKER_REQUIRED/);
+    // 1. WorkerDatabasePoolService connects strictly as ft360_worker (non-superuser, non-bypassrls)
+    const workerPool = workerApp.get(WorkerDatabasePoolService);
+    const workerProbe = await workerPool.verifyWorkerRole();
+    expect(workerProbe.current_user).toBe('ft360_worker');
+    expect(workerProbe.rolsuper).toBe(false);
+    expect(workerProbe.rolbypassrls).toBe(false);
 
-    await expect(
-      dbPool.queryUnscoped(`SELECT public.fn_platform_replay_outbox_event($1)`, [fakeId]),
-    ).rejects.toThrow(/PLATFORM_ADMIN_OR_WORKER_REQUIRED/);
+    // 2. AppModule does NOT expose WorkerOutboxRepository or WorkerDatabasePoolService
+    expect(() => apiApp.get(WorkerOutboxRepository, { strict: false })).toThrow();
+    expect(() => apiApp.get(WorkerDatabasePoolService, { strict: false })).toThrow();
 
-    // Tenant-scoped HTTP transactions must also fail closed on all worker routines
-    const tenantCalls: Array<{ sql: string; params: unknown[]; pattern: RegExp }> = [
-      {
-        sql: `SELECT * FROM public.fn_platform_claim_outbox_events('tenant-rogue', 5, 30)`,
-        params: [],
-        pattern: /PLATFORM_WORKER_REQUIRED/,
-      },
-      {
-        sql: `SELECT public.fn_platform_mark_outbox_published($1, 'tenant-rogue')`,
-        params: [fakeId],
-        pattern: /PLATFORM_WORKER_REQUIRED/,
-      },
-      {
-        sql: `SELECT public.fn_platform_mark_outbox_failed($1, 'tenant-rogue', 'ERR', 'msg', 10)`,
-        params: [fakeId],
-        pattern: /PLATFORM_WORKER_REQUIRED/,
-      },
-      {
-        sql: `SELECT public.fn_platform_replay_outbox_event($1)`,
-        params: [fakeId],
-        pattern: /PLATFORM_ADMIN_OR_WORKER_REQUIRED/,
-      },
-      {
-        sql: `SELECT * FROM public.fn_platform_begin_event_consumption($1, $2, 'platform.system.ping.v1', 'c', 'corr', 'w', 30)`,
-        params: [tenantAId, fakeId],
-        pattern: /PLATFORM_WORKER_REQUIRED/,
-      },
-      {
-        sql: `SELECT public.fn_platform_complete_event_consumption($1, 'c', 'w', $2)`,
-        params: [fakeId, fakeId],
-        pattern: /PLATFORM_WORKER_REQUIRED/,
-      },
-      {
-        sql: `SELECT public.fn_platform_fail_event_consumption($1, 'c', 'w', $2, 'ERR', 'msg')`,
-        params: [fakeId, fakeId],
-        pattern: /PLATFORM_WORKER_REQUIRED/,
-      },
-    ];
+    // 3. ft360_app cannot invoke any of the 7 worker-only routines (even with GUC impersonation!)
+    const appClient = await dbPool.connectClient();
+    try {
+      await appClient.query(`SELECT set_config('app.is_platform_worker', 'true', false)`);
+      await appClient.query(`SELECT set_config('app.is_super_admin', 'true', false)`);
 
-    for (const checkCall of tenantCalls) {
-      await expect(
-        txManager.withTenantTransaction(
-          { tenantId: tenantAId, actorUserId: userAId, correlationId: corrId },
-          async (tx) => tx.query(checkCall.sql, checkCall.params),
-        ),
-      ).rejects.toThrow(checkCall.pattern);
+      const workerRoutines: Array<{ sql: string; params: unknown[] }> = [
+        {
+          sql: `SELECT * FROM public.fn_platform_claim_outbox_events('guc-rogue', 5, 30)`,
+          params: [],
+        },
+        {
+          sql: `SELECT public.fn_platform_mark_outbox_published($1, 'guc-rogue')`,
+          params: [fakeId],
+        },
+        {
+          sql: `SELECT public.fn_platform_mark_outbox_failed($1, 'guc-rogue', 'ERR', 'msg', 10)`,
+          params: [fakeId],
+        },
+        {
+          sql: `SELECT public.fn_platform_replay_outbox_event($1)`,
+          params: [fakeId],
+        },
+        {
+          sql: `SELECT * FROM public.fn_platform_begin_event_consumption($1, $2, 'platform.system.ping.v1', 'c', 'corr', 'w', 30)`,
+          params: [tenantAId, fakeId],
+        },
+        {
+          sql: `SELECT public.fn_platform_complete_event_consumption($1, 'c', 'w', $2)`,
+          params: [fakeId, fakeId],
+        },
+        {
+          sql: `SELECT public.fn_platform_fail_event_consumption($1, 'c', 'w', $2, 'ERR', 'msg')`,
+          params: [fakeId, fakeId],
+        },
+      ];
+
+      for (const call of workerRoutines) {
+        await expect(appClient.query(call.sql, call.params)).rejects.toThrow(
+          /permission denied for function/i,
+        );
+      }
+
+      // 4. ft360_app cannot assume ft360_worker
+      await expect(appClient.query(`SET ROLE ft360_worker`)).rejects.toThrow(
+        /permission denied to set role/i,
+      );
+    } finally {
+      await appClient.query(`RESET app.is_platform_worker; RESET app.is_super_admin;`).catch(() => {});
+      appClient.release();
     }
+
+    // 5. ft360_worker cannot perform DDL, migrate, assume ft360_migrator, or read business tables directly
+    const workerClient = await workerPool.connectClient();
+    try {
+      await expect(
+        workerClient.query(`CREATE TABLE public.rogue_worker_tbl (id int)`),
+      ).rejects.toThrow(/permission denied/i);
+      await expect(workerClient.query(`SET ROLE ft360_migrator`)).rejects.toThrow(
+        /permission denied to set role/i,
+      );
+      await expect(workerClient.query(`SELECT id FROM public.users LIMIT 1`)).rejects.toThrow(
+        /permission denied/i,
+      );
+      await expect(workerClient.query(`SELECT id FROM public.tenants LIMIT 1`)).rejects.toThrow(
+        /permission denied/i,
+      );
+      await expect(
+        workerClient.query(`DELETE FROM public.platform_event_outbox`),
+      ).rejects.toThrow(/permission denied/i);
+    } finally {
+      workerClient.release();
+    }
+
+    // 6. ft360_migrator retains only its intended non-superuser/non-bypassrls migration posture
+    const migRoleRes = await migratorPool.query<{
+      current_user: string;
+      rolsuper: boolean;
+      rolcreatedb: boolean;
+      rolcreaterole: boolean;
+      rolbypassrls: boolean;
+    }>(
+      `SELECT current_user::text, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolbypassrls
+         FROM pg_roles r WHERE r.rolname = current_user`,
+    );
+    expect(migRoleRes.rows[0]).toEqual({
+      current_user: 'ft360_migrator',
+      rolsuper: false,
+      rolcreatedb: false,
+      rolcreaterole: false,
+      rolbypassrls: false,
+    });
   });
 });
