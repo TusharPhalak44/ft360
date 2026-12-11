@@ -5,6 +5,7 @@ import {
   parseEventTypeVersion,
   validateDomainEventEnvelope,
 } from '@ft360/shared-types';
+import { loadAppConfig, loadWorkerDatabaseConfig } from '../../src/config/env.config';
 import { AppModule } from '../../src/app.module';
 import type { QueryExecutor } from '../../src/database/database.types';
 import { AuthModule } from '../../src/modules/auth/auth.module';
@@ -19,6 +20,7 @@ import {
   type IdempotencyRepository,
   type OutboxEventRecord,
   type OutboxRepository,
+  type WorkerOutboxRepository,
 } from '../../src/platform/events';
 
 const TENANT_ID = '0195f3a2-7c40-7b12-9a10-4e8d21b9d100';
@@ -198,7 +200,7 @@ describe('Platform P2 — Domain Event Contracts, Publisher, Dispatcher & Decoup
         claimBatch: jest.fn(),
         markPublished: jest.fn().mockResolvedValue(true),
         markFailed: jest.fn().mockResolvedValue('PENDING'),
-      } as unknown as OutboxRepository;
+      } as unknown as WorkerOutboxRepository;
 
       const idempotencyRepo = {
         beginConsumption: jest
@@ -274,7 +276,7 @@ describe('Platform P2 — Domain Event Contracts, Publisher, Dispatcher & Decoup
         claimBatch: jest.fn(),
         markPublished: jest.fn().mockResolvedValue(true),
         markFailed: jest.fn().mockResolvedValue('PENDING'),
-      } as unknown as OutboxRepository;
+      } as unknown as WorkerOutboxRepository;
 
       const idempotencyRepo = {
         beginConsumption: jest
@@ -311,6 +313,51 @@ describe('Platform P2 — Domain Event Contracts, Publisher, Dispatcher & Decoup
       const providers = Reflect.getMetadata('providers', AppModule) as unknown[];
       expect(imports).not.toContain(OutboxRelayWorkerService);
       expect(providers).not.toContain(OutboxRelayWorkerService);
+    });
+
+    it('enforces isolated worker DB config and rejects shared API/migrator credentials', () => {
+      const baseEnv = {
+        NODE_ENV: 'production',
+        AUTH_JWT_SECRET: 'a'.repeat(32),
+        AUTH_OUTBOX_ENCRYPTION_SECRET: 'b'.repeat(32),
+        AUTH_MAIL_PROVIDER: 'smtp',
+        AUTH_SMTP_HOST: 'smtp.example.local',
+        STORAGE_DRIVER: 's3',
+        AWS_S3_BUCKET: 'ft360-prod-bucket',
+        AWS_REGION: 'us-east-1',
+        DATABASE_APP_URL: 'postgresql://ft360_app:app_pw@db:5432/ft360',
+        DATABASE_MIGRATOR_URL: 'postgresql://ft360_migrator:mig_pw@db:5432/ft360',
+      };
+
+      expect(() => loadWorkerDatabaseConfig({ ...baseEnv })).toThrow(
+        /Missing required environment variable: DATABASE_WORKER_URL/,
+      );
+
+      expect(() =>
+        loadWorkerDatabaseConfig({
+          ...baseEnv,
+          DATABASE_WORKER_URL: baseEnv.DATABASE_APP_URL,
+        }),
+      ).toThrow(/Security violation/);
+
+      expect(() =>
+        loadWorkerDatabaseConfig({
+          ...baseEnv,
+          DATABASE_WORKER_URL: 'postgresql://ft360_app:other_pw@db:5432/ft360',
+        }),
+      ).toThrow(/Security violation/);
+
+      const workerCfg = loadWorkerDatabaseConfig({
+        ...baseEnv,
+        DATABASE_WORKER_URL: 'postgresql://ft360_worker:worker_pw@db:5432/ft360',
+      });
+      expect(workerCfg.expectedRole).toBe('ft360_worker');
+
+      const appCfg = loadAppConfig({
+        ...baseEnv,
+        DATABASE_WORKER_URL: 'postgresql://ft360_worker:worker_pw@db:5432/ft360',
+      });
+      expect((appCfg.database as Record<string, unknown>).workerUrl).toBeUndefined();
     });
   });
 });

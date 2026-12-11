@@ -8,4 +8,5 @@ export * from './outbox.repository';
 export * from './platform-events-worker.module';
 export * from './platform-events.module';
 export * from './scheduled-invitation-expiry.service';
+export * from './worker-outbox.repository';
 export * from './worker-transaction.helper';

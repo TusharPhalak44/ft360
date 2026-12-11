@@ -1,19 +1,27 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { DatabasePoolService } from '../../database/database-pool.service';
 import type { QueryExecutor } from '../../database/database.types';
+import { WorkerDatabasePoolService } from '../../database/worker-database-pool.service';
 
 @Injectable()
 export class WorkerTransactionHelper {
-  constructor(private readonly dbPool: DatabasePoolService) {}
+  constructor(
+    @Optional() private readonly workerDbPool?: WorkerDatabasePoolService,
+  ) {}
 
   /**
-   * Executes a platform background-worker database operation inside a
-   * transaction with `app.is_platform_worker = 'true'` (transaction-local).
-   * Resets all session context variables before `BEGIN` and in `finally`.
+   * Executes a platform background-worker database operation using the dedicated
+   * `ft360_worker` connection pool (`WorkerDatabasePoolService`).
+   * Rejects execution if invoked from an HTTP API context without the worker pool.
    */
   async withWorkerTransaction<T>(work: (tx: QueryExecutor) => Promise<T>): Promise<T> {
-    const client = await this.dbPool.connectClient();
+    if (!this.workerDbPool) {
+      throw new Error(
+        'WorkerDatabasePoolService is required for worker outbox/inbox operations and is not available in HTTP API context.',
+      );
+    }
+
+    const client = await this.workerDbPool.connectClient();
     let inTransaction = false;
     let destroyClient = false;
 
@@ -26,8 +34,7 @@ export class WorkerTransactionHelper {
         `SELECT
            set_config('app.current_tenant_id', '', true),
            set_config('app.current_user_id', '', true),
-           set_config('app.is_super_admin', 'false', true),
-           set_config('app.is_platform_worker', 'true', true)`,
+           set_config('app.is_super_admin', 'false', true)`,
       );
 
       const executor: QueryExecutor = {
@@ -61,7 +68,7 @@ export class WorkerTransactionHelper {
 
   private async sanitizeSessionVariables(client: PoolClient): Promise<void> {
     await client.query(
-      'RESET app.current_tenant_id; RESET app.current_user_id; RESET app.is_super_admin; RESET app.is_platform_worker;',
+      'RESET app.current_tenant_id; RESET app.current_user_id; RESET app.is_super_admin;',
     );
   }
 }
