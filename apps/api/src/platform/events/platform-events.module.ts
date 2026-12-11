@@ -5,9 +5,11 @@ import { EventDispatcher } from './event-dispatcher.service';
 import { DOMAIN_EVENT_PUBLISHER } from './event-interfaces';
 import { IdempotencyRepository } from './idempotency.repository';
 import { OutboxRepository } from './outbox.repository';
+import { WorkerTransactionHelper } from './worker-transaction.helper';
 
 @Module({
   providers: [
+    WorkerTransactionHelper,
     OutboxRepository,
     IdempotencyRepository,
     ConsumerRegistry,
@@ -19,6 +21,7 @@ import { OutboxRepository } from './outbox.repository';
     EventDispatcher,
   ],
   exports: [
+    WorkerTransactionHelper,
     OutboxRepository,
     IdempotencyRepository,
     ConsumerRegistry,

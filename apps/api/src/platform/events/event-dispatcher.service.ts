@@ -40,7 +40,7 @@ export class EventDispatcher {
     );
     const outcomes: DispatchOutcome[] = [];
     for (const record of claimed) {
-      const outcome = await this.dispatchOutboxRecord(record, workerId);
+      const outcome = await this.dispatchOutboxRecord(record, workerId, leaseSeconds);
       outcomes.push(outcome);
     }
     return outcomes;
@@ -49,6 +49,7 @@ export class EventDispatcher {
   async dispatchOutboxRecord(
     record: OutboxEventRecord,
     workerId: string,
+    leaseSeconds = 60,
   ): Promise<DispatchOutcome> {
     const envelope = toDomainEventEnvelope(record);
     const validation = validateDomainEventEnvelope(envelope, {
@@ -90,16 +91,19 @@ export class EventDispatcher {
     let firstFailure: { errorCode: string; errorMessage: string } | null = null;
 
     for (const consumer of consumers) {
+      let acquiredLeaseToken: string | null = null;
       try {
-        const state = await this.idempotencyRepository.beginConsumption(
+        const acquisition = await this.idempotencyRepository.beginConsumption(
           record.tenantId,
           record.eventId,
           record.eventType,
           consumer.consumerName,
           record.correlationId,
+          workerId,
+          leaseSeconds,
         );
 
-        if (state === 'ALREADY_PROCESSED') {
+        if (acquisition.state === 'ALREADY_PROCESSED') {
           consumerResults.push({
             consumerName: consumer.consumerName,
             status: 'SKIPPED_ALREADY_PROCESSED',
@@ -107,16 +111,51 @@ export class EventDispatcher {
           continue;
         }
 
+        if (acquisition.state === 'IN_PROGRESS' || !acquisition.leaseToken) {
+          if (!firstFailure) {
+            firstFailure = {
+              errorCode: 'CONSUMER_IN_PROGRESS',
+              errorMessage: `Consumer "${consumer.consumerName}" has an active lease held by another worker.`,
+            };
+          }
+          consumerResults.push({
+            consumerName: consumer.consumerName,
+            status: 'SKIPPED_IN_PROGRESS',
+          });
+          continue;
+        }
+
+        acquiredLeaseToken = acquisition.leaseToken;
+
         await consumer.handle(envelope, {
           workerId,
           attemptCount: record.attemptCount,
           correlationId: record.correlationId,
         });
 
-        await this.idempotencyRepository.completeConsumption(
+        const completed = await this.idempotencyRepository.completeConsumption(
           record.eventId,
           consumer.consumerName,
+          workerId,
+          acquiredLeaseToken,
         );
+
+        if (!completed) {
+          this.logger.warn(
+            `Stale worker "${workerId}" lost inbox lease before completing "${consumer.consumerName}" for event ${record.eventId}.`,
+          );
+          if (!firstFailure) {
+            firstFailure = {
+              errorCode: 'STALE_LEASE_LOST',
+              errorMessage: `Worker "${workerId}" lost inbox lease before completing "${consumer.consumerName}".`,
+            };
+          }
+          consumerResults.push({
+            consumerName: consumer.consumerName,
+            status: 'STALE_LEASE_LOST',
+          });
+          continue;
+        }
 
         consumerResults.push({
           consumerName: consumer.consumerName,
@@ -132,19 +171,23 @@ export class EventDispatcher {
           `Consumer "${consumer.consumerName}" failed for event ${record.eventId} (${record.eventType}): ${errorMessage}`,
         );
 
-        try {
-          await this.idempotencyRepository.failConsumption(
-            record.eventId,
-            consumer.consumerName,
-            errorCode,
-            errorMessage,
-          );
-        } catch (inboxError) {
-          this.logger.error(
-            `Failed to record inbox failure for consumer "${consumer.consumerName}": ${
-              inboxError instanceof Error ? inboxError.message : String(inboxError)
-            }`,
-          );
+        if (acquiredLeaseToken) {
+          try {
+            await this.idempotencyRepository.failConsumption(
+              record.eventId,
+              consumer.consumerName,
+              workerId,
+              acquiredLeaseToken,
+              errorCode,
+              errorMessage,
+            );
+          } catch (inboxError) {
+            this.logger.error(
+              `Failed to record inbox failure for consumer "${consumer.consumerName}": ${
+                inboxError instanceof Error ? inboxError.message : String(inboxError)
+              }`,
+            );
+          }
         }
 
         if (!firstFailure) {

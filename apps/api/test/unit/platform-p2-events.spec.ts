@@ -203,10 +203,10 @@ describe('Platform P2 — Domain Event Contracts, Publisher, Dispatcher & Decoup
       const idempotencyRepo = {
         beginConsumption: jest
           .fn()
-          .mockResolvedValueOnce('ACQUIRED')
-          .mockResolvedValueOnce('ACQUIRED')
-          .mockResolvedValueOnce('ACQUIRED')
-          .mockResolvedValueOnce('ALREADY_PROCESSED'),
+          .mockResolvedValueOnce({ state: 'ACQUIRED', leaseToken: 'tok-a1' })
+          .mockResolvedValueOnce({ state: 'ACQUIRED', leaseToken: 'tok-b1' })
+          .mockResolvedValueOnce({ state: 'ACQUIRED', leaseToken: 'tok-a2' })
+          .mockResolvedValueOnce({ state: 'ALREADY_PROCESSED', leaseToken: null }),
         completeConsumption: jest.fn().mockResolvedValue(true),
         failConsumption: jest.fn().mockResolvedValue(true),
       } as unknown as IdempotencyRepository;
@@ -221,12 +221,16 @@ describe('Platform P2 — Domain Event Contracts, Publisher, Dispatcher & Decoup
       expect(idempotencyRepo.failConsumption).toHaveBeenCalledWith(
         record.eventId,
         'consumer-a',
+        'worker-1',
+        'tok-a1',
         'Error',
         'downstream timeout',
       );
       expect(idempotencyRepo.completeConsumption).toHaveBeenCalledWith(
         record.eventId,
         'consumer-b',
+        'worker-1',
+        'tok-b1',
       );
       expect(outboxRepo.markFailed).toHaveBeenCalledWith(
         record.id,
@@ -247,6 +251,51 @@ describe('Platform P2 — Domain Event Contracts, Publisher, Dispatcher & Decoup
       expect(secondOutcome.consumerResults).toEqual([
         { consumerName: 'consumer-a', status: 'PROCESSED' },
         { consumerName: 'consumer-b', status: 'SKIPPED_ALREADY_PROCESSED' },
+      ]);
+    });
+
+    it('skips IN_PROGRESS consumers and refuses PUBLISHED when stale lease is lost', async () => {
+      const registry = new ConsumerRegistry();
+      const handleInProgress = jest.fn();
+      const handleStale = jest.fn().mockResolvedValue(undefined);
+
+      registry.registerConsumer({
+        consumerName: 'in-progress-consumer',
+        subscribedEventTypes: [DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1],
+        handle: handleInProgress,
+      });
+      registry.registerConsumer({
+        consumerName: 'stale-consumer',
+        subscribedEventTypes: [DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1],
+        handle: handleStale,
+      });
+
+      const outboxRepo = {
+        claimBatch: jest.fn(),
+        markPublished: jest.fn().mockResolvedValue(true),
+        markFailed: jest.fn().mockResolvedValue('PENDING'),
+      } as unknown as OutboxRepository;
+
+      const idempotencyRepo = {
+        beginConsumption: jest
+          .fn()
+          .mockResolvedValueOnce({ state: 'IN_PROGRESS', leaseToken: null })
+          .mockResolvedValueOnce({ state: 'ACQUIRED', leaseToken: 'tok-stale' }),
+        completeConsumption: jest.fn().mockResolvedValueOnce(false),
+        failConsumption: jest.fn(),
+      } as unknown as IdempotencyRepository;
+
+      const dispatcher = new EventDispatcher(outboxRepo, idempotencyRepo, registry);
+      const outcome = await dispatcher.dispatchOutboxRecord(makeRecord(), 'worker-stale');
+
+      expect(handleInProgress).not.toHaveBeenCalled();
+      expect(handleStale).toHaveBeenCalledTimes(1);
+      expect(outboxRepo.markPublished).not.toHaveBeenCalled();
+      expect(outboxRepo.markFailed).toHaveBeenCalled();
+      expect(outcome.finalOutboxStatus).toBe('PENDING');
+      expect(outcome.consumerResults).toEqual([
+        { consumerName: 'in-progress-consumer', status: 'SKIPPED_IN_PROGRESS' },
+        { consumerName: 'stale-consumer', status: 'STALE_LEASE_LOST' },
       ]);
     });
   });

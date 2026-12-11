@@ -339,4 +339,165 @@ describe('Platform P2 — Transactional Outbox, Worker, Idempotency & RLS (Integ
     );
     expect(check.rows[0].status).toBe('EXPIRED');
   });
+
+  it('prevents concurrent duplicate consumer execution and fences stale workers after inbox lease expiry', async () => {
+    const eventId = randomUUID();
+    const consumerName = `fenced-consumer-${randomUUID().slice(0, 6)}`;
+
+    // 1. Two workers concurrently attempt to acquire the same consumer
+    const [acqA, acqB] = await Promise.all([
+      idempotencyRepo.beginConsumption(
+        tenantAId,
+        eventId,
+        DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+        consumerName,
+        corrId,
+        'worker-a',
+        30,
+      ),
+      idempotencyRepo.beginConsumption(
+        tenantAId,
+        eventId,
+        DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+        consumerName,
+        corrId,
+        'worker-b',
+        30,
+      ),
+    ]);
+
+    const acquired = [acqA, acqB].filter((a) => a.state === 'ACQUIRED');
+    const inProgress = [acqA, acqB].filter((a) => a.state === 'IN_PROGRESS');
+    expect(acquired).toHaveLength(1);
+    expect(inProgress).toHaveLength(1);
+    const firstToken = acquired[0].leaseToken!;
+    const firstWorker = acqA.state === 'ACQUIRED' ? 'worker-a' : 'worker-b';
+    const secondWorker = firstWorker === 'worker-a' ? 'worker-b' : 'worker-a';
+
+    // 2. Simulate first worker crashing / running beyond its lease (expire inbox lease)
+    await migratorPool.query(
+      `UPDATE public.platform_event_inbox
+          SET lease_expires_at = NOW() - interval '5 seconds'
+        WHERE event_id = $1 AND consumer_name = $2`,
+      [eventId, consumerName],
+    );
+
+    // 3. Second worker recovers after inbox lease expiry and acquires a new leaseToken
+    const recovered = await idempotencyRepo.beginConsumption(
+      tenantAId,
+      eventId,
+      DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+      consumerName,
+      corrId,
+      secondWorker,
+      30,
+    );
+    expect(recovered.state).toBe('ACQUIRED');
+    expect(recovered.leaseToken).toBeTruthy();
+    expect(recovered.leaseToken).not.toBe(firstToken);
+
+    // 4. Stale first worker attempts completion & failure with old token -> both fenced (false)
+    const staleComplete = await idempotencyRepo.completeConsumption(
+      eventId,
+      consumerName,
+      firstWorker,
+      firstToken,
+    );
+    expect(staleComplete).toBe(false);
+
+    const staleFail = await idempotencyRepo.failConsumption(
+      eventId,
+      consumerName,
+      firstWorker,
+      firstToken,
+      'STALE_ERR',
+      'should be fenced',
+    );
+    expect(staleFail).toBe(false);
+
+    // 5. Active second worker completes cleanly
+    const activeComplete = await idempotencyRepo.completeConsumption(
+      eventId,
+      consumerName,
+      secondWorker,
+      recovered.leaseToken!,
+    );
+    expect(activeComplete).toBe(true);
+
+    // 6. Previously completed consumer receiving the same event again is skipped (ALREADY_PROCESSED)
+    const duplicateDelivery = await idempotencyRepo.beginConsumption(
+      tenantAId,
+      eventId,
+      DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+      consumerName,
+      corrId,
+      'worker-c',
+      30,
+    );
+    expect(duplicateDelivery).toEqual({
+      state: 'ALREADY_PROCESSED',
+      leaseToken: null,
+    });
+  });
+
+  it('rejects unauthorized HTTP/tenant-scoped calls to SECURITY DEFINER worker routines (42501)', async () => {
+    const fakeId = randomUUID();
+
+    // Unscoped HTTP pool (no app.is_platform_worker) must fail closed
+    await expect(
+      dbPool.queryUnscoped(`SELECT * FROM public.fn_platform_claim_outbox_events('rogue', 5, 30)`),
+    ).rejects.toThrow(/PLATFORM_WORKER_REQUIRED/);
+
+    await expect(
+      dbPool.queryUnscoped(`SELECT public.fn_platform_replay_outbox_event($1)`, [fakeId]),
+    ).rejects.toThrow(/PLATFORM_ADMIN_OR_WORKER_REQUIRED/);
+
+    // Tenant-scoped HTTP transactions must also fail closed on all worker routines
+    const tenantCalls: Array<{ sql: string; params: unknown[]; pattern: RegExp }> = [
+      {
+        sql: `SELECT * FROM public.fn_platform_claim_outbox_events('tenant-rogue', 5, 30)`,
+        params: [],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT public.fn_platform_mark_outbox_published($1, 'tenant-rogue')`,
+        params: [fakeId],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT public.fn_platform_mark_outbox_failed($1, 'tenant-rogue', 'ERR', 'msg', 10)`,
+        params: [fakeId],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT public.fn_platform_replay_outbox_event($1)`,
+        params: [fakeId],
+        pattern: /PLATFORM_ADMIN_OR_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT * FROM public.fn_platform_begin_event_consumption($1, $2, 'platform.system.ping.v1', 'c', 'corr', 'w', 30)`,
+        params: [tenantAId, fakeId],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT public.fn_platform_complete_event_consumption($1, 'c', 'w', $2)`,
+        params: [fakeId, fakeId],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT public.fn_platform_fail_event_consumption($1, 'c', 'w', $2, 'ERR', 'msg')`,
+        params: [fakeId, fakeId],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+    ];
+
+    for (const checkCall of tenantCalls) {
+      await expect(
+        txManager.withTenantTransaction(
+          { tenantId: tenantAId, actorUserId: userAId, correlationId: corrId },
+          async (tx) => tx.query(checkCall.sql, checkCall.params),
+        ),
+      ).rejects.toThrow(checkCall.pattern);
+    }
+  });
 });

@@ -7,7 +7,12 @@ export const PLATFORM_SCHEDULED_MAINTENANCE_QUEUE = 'platform-scheduled-maintena
 export const DOMAIN_EVENT_PUBLISHER = Symbol('DOMAIN_EVENT_PUBLISHER');
 
 export type OutboxEventStatus = 'PENDING' | 'PROCESSING' | 'PUBLISHED' | 'DEAD_LETTERED';
-export type InboxConsumptionState = 'ACQUIRED' | 'ALREADY_PROCESSED';
+export type InboxConsumptionState = 'ACQUIRED' | 'ALREADY_PROCESSED' | 'IN_PROGRESS';
+
+export interface InboxAcquisitionResult {
+  readonly state: InboxConsumptionState;
+  readonly leaseToken: string | null;
+}
 
 export interface OutboxEventRecord {
   readonly id: string;
@@ -70,7 +75,12 @@ export interface EventConsumer<
 
 export interface ConsumerDispatchResult {
   readonly consumerName: string;
-  readonly status: 'PROCESSED' | 'SKIPPED_ALREADY_PROCESSED' | 'FAILED';
+  readonly status:
+    | 'PROCESSED'
+    | 'SKIPPED_ALREADY_PROCESSED'
+    | 'SKIPPED_IN_PROGRESS'
+    | 'STALE_LEASE_LOST'
+    | 'FAILED';
   readonly errorCode?: string;
   readonly errorMessage?: string;
 }

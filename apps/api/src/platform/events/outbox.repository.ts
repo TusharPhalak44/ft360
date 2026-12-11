@@ -1,12 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import type { DomainEventEnvelope } from '@ft360/shared-types';
-import { DatabasePoolService } from '../../database/database-pool.service';
 import type { QueryExecutor } from '../../database/database.types';
 import type {
   OutboxEventRecord,
   OutboxEventStatus,
   PublishEventOptions,
 } from './event-interfaces';
+import { WorkerTransactionHelper } from './worker-transaction.helper';
 
 interface OutboxRow {
   id: string;
@@ -95,7 +95,7 @@ export function toDomainEventEnvelope(record: OutboxEventRecord): DomainEventEnv
 
 @Injectable()
 export class OutboxRepository {
-  constructor(private readonly dbPool: DatabasePoolService) {}
+  constructor(private readonly workerTx: WorkerTransactionHelper) {}
 
   async insertInTransaction(
     tx: QueryExecutor,
@@ -151,17 +151,21 @@ export class OutboxRepository {
     batchSize = 25,
     leaseSeconds = 60,
   ): Promise<OutboxEventRecord[]> {
-    const result = await this.dbPool.queryUnscoped<OutboxRow>(
-      `SELECT * FROM public.fn_platform_claim_outbox_events($1, $2, $3)`,
-      [workerId, batchSize, leaseSeconds],
+    const result = await this.workerTx.withWorkerTransaction((tx) =>
+      tx.query<OutboxRow>(
+        `SELECT * FROM public.fn_platform_claim_outbox_events($1, $2, $3)`,
+        [workerId, batchSize, leaseSeconds],
+      ),
     );
     return result.rows.map(mapOutboxRow);
   }
 
   async markPublished(outboxId: string, workerId: string): Promise<boolean> {
-    const result = await this.dbPool.queryUnscoped<{ published: boolean }>(
-      `SELECT public.fn_platform_mark_outbox_published($1, $2) AS published`,
-      [outboxId, workerId],
+    const result = await this.workerTx.withWorkerTransaction((tx) =>
+      tx.query<{ published: boolean }>(
+        `SELECT public.fn_platform_mark_outbox_published($1, $2) AS published`,
+        [outboxId, workerId],
+      ),
     );
     return result.rows[0]?.published === true;
   }
@@ -173,17 +177,21 @@ export class OutboxRepository {
     errorMessage: string,
     backoffSeconds: number,
   ): Promise<OutboxEventStatus> {
-    const result = await this.dbPool.queryUnscoped<{ status: OutboxEventStatus | null }>(
-      `SELECT public.fn_platform_mark_outbox_failed($1, $2, $3, $4, $5) AS status`,
-      [outboxId, workerId, errorCode, errorMessage, backoffSeconds],
+    const result = await this.workerTx.withWorkerTransaction((tx) =>
+      tx.query<{ status: OutboxEventStatus | null }>(
+        `SELECT public.fn_platform_mark_outbox_failed($1, $2, $3, $4, $5) AS status`,
+        [outboxId, workerId, errorCode, errorMessage, backoffSeconds],
+      ),
     );
     return result.rows[0]?.status ?? 'PENDING';
   }
 
   async replayEvent(outboxId: string): Promise<boolean> {
-    const result = await this.dbPool.queryUnscoped<{ replayed: boolean }>(
-      `SELECT public.fn_platform_replay_outbox_event($1) AS replayed`,
-      [outboxId],
+    const result = await this.workerTx.withWorkerTransaction((tx) =>
+      tx.query<{ replayed: boolean }>(
+        `SELECT public.fn_platform_replay_outbox_event($1) AS replayed`,
+        [outboxId],
+      ),
     );
     return result.rows[0]?.replayed === true;
   }
