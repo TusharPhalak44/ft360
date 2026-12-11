@@ -9,6 +9,7 @@ import { UntrustedTenantInputGuard } from './common/untrusted-tenant-input.guard
 import { AppConfigModule } from './config/app-config.module';
 import { DatabaseModule } from './database/database.module';
 import { QueueFoundationModule } from './jobs/queue-foundation.module';
+import { PlatformEventsModule } from './platform/events/platform-events.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BrandingModule } from './modules/branding/branding.module';
 import { FoundationDbModule } from './modules/foundation-db/foundation-db.module';
@@ -31,6 +32,7 @@ import { WorkspaceBoundaryModule } from './modules/workspace-boundary/workspace-
     DatabaseModule,
     CacheModule,
     QueueFoundationModule,
+    PlatformEventsModule,
     FoundationDbModule,
     AuthModule,
     BrandingModule,

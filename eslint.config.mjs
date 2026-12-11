@@ -39,6 +39,27 @@ export default tseslint.config(
     },
   },
   {
+    files: ['apps/api/src/modules/**/*.ts', 'apps/api/src/app.module.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '**/worker*',
+                '**/platform/events/outbox-relay.worker*',
+                '**/platform/events/platform-events-worker.module*',
+              ],
+              message:
+                'HTTP API modules must not import background worker entrypoints or relay pollers.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['apps/api/src/modules/tenant-audit/**/*.ts', 'apps/api/src/modules/organization-*/**/*.ts'],
     rules: {
       'no-restricted-imports': [

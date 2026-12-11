@@ -1,0 +1,388 @@
+import {
+  type DomainEventEnvelope,
+  isIsoTimestamp,
+  isNonEmptyString,
+  isPlainObject,
+  isUuidString,
+  parseEventTypeVersion,
+} from './domain-event';
+
+export const DOMAIN_EVENT_TYPES = {
+  TENANT_MEMBERSHIP_INVITED_V1: 'tenant.membership.invited.v1',
+  TENANT_MEMBERSHIP_ACTIVATED_V1: 'tenant.membership.activated.v1',
+  TENANT_MEMBERSHIP_STATUS_CHANGED_V1: 'tenant.membership.status_changed.v1',
+  TENANT_MEMBERSHIP_LEFT_V1: 'tenant.membership.left.v1',
+  TENANT_OWNERSHIP_TRANSFERRED_V1: 'tenant.ownership.transferred.v1',
+  TENANT_INVITATION_EXPIRED_V1: 'tenant.invitation.expired.v1',
+  TENANT_ROLE_ASSIGNED_V1: 'tenant.role.assigned.v1',
+  PLATFORM_SYSTEM_PING_V1: 'platform.system.ping.v1',
+} as const;
+
+export type KnownDomainEventType =
+  (typeof DOMAIN_EVENT_TYPES)[keyof typeof DOMAIN_EVENT_TYPES];
+
+export interface TenantMembershipInvitedPayload extends Record<string, unknown> {
+  invitationId: string;
+  invitedEmail: string;
+  membershipType: string;
+  invitedByUserId: string;
+  expiresAt: string;
+}
+
+export interface TenantMembershipActivatedPayload extends Record<string, unknown> {
+  membershipId: string;
+  userId: string;
+  activatedByUserId: string;
+  viaInvitationId?: string | null;
+}
+
+export interface TenantMembershipStatusChangedPayload extends Record<string, unknown> {
+  membershipId: string;
+  previousStatus: string;
+  currentStatus: string;
+  reason: string;
+  changedByUserId: string;
+}
+
+export interface TenantMembershipLeftPayload extends Record<string, unknown> {
+  membershipId: string;
+  userId: string;
+  reason?: string | null;
+}
+
+export interface TenantOwnershipTransferredPayload extends Record<string, unknown> {
+  previousOwnerMembershipId: string;
+  newOwnerMembershipId: string;
+  transferredByUserId: string;
+  reason: string;
+}
+
+export interface TenantInvitationExpiredPayload extends Record<string, unknown> {
+  expiredCount: number;
+  sweepTimestamp: string;
+}
+
+export interface TenantRoleAssignedPayload extends Record<string, unknown> {
+  membershipId: string;
+  roleIds: string[];
+  assignedByUserId: string;
+}
+
+export interface PlatformSystemPingPayload extends Record<string, unknown> {
+  probeId: string;
+  message: string;
+}
+
+export interface DomainEventPayloadMap {
+  [DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_INVITED_V1]: TenantMembershipInvitedPayload;
+  [DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_ACTIVATED_V1]: TenantMembershipActivatedPayload;
+  [DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_STATUS_CHANGED_V1]: TenantMembershipStatusChangedPayload;
+  [DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_LEFT_V1]: TenantMembershipLeftPayload;
+  [DOMAIN_EVENT_TYPES.TENANT_OWNERSHIP_TRANSFERRED_V1]: TenantOwnershipTransferredPayload;
+  [DOMAIN_EVENT_TYPES.TENANT_INVITATION_EXPIRED_V1]: TenantInvitationExpiredPayload;
+  [DOMAIN_EVENT_TYPES.TENANT_ROLE_ASSIGNED_V1]: TenantRoleAssignedPayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1]: PlatformSystemPingPayload;
+}
+
+export type TypedDomainEventEnvelope<TEventType extends KnownDomainEventType> =
+  DomainEventEnvelope<DomainEventPayloadMap[TEventType], TEventType>;
+
+export type PayloadValidator<TPayload extends Record<string, unknown> = Record<string, unknown>> = (
+  payload: Record<string, unknown>,
+) => string[];
+
+export interface EventContractDefinition<
+  TEventType extends KnownDomainEventType = KnownDomainEventType,
+> {
+  readonly eventType: TEventType;
+  readonly eventVersion: number;
+  readonly producerModule: string;
+  readonly aggregateType: string;
+  readonly description: string;
+  readonly validatePayload: PayloadValidator<DomainEventPayloadMap[TEventType]>;
+}
+
+function validateRequiredUuid(
+  payload: Record<string, unknown>,
+  field: string,
+  errors: string[],
+): void {
+  if (!isUuidString(payload[field])) {
+    errors.push(`payload.${field} must be a valid UUID`);
+  }
+}
+
+function validateRequiredString(
+  payload: Record<string, unknown>,
+  field: string,
+  errors: string[],
+): void {
+  if (!isNonEmptyString(payload[field])) {
+    errors.push(`payload.${field} must be a non-empty string`);
+  }
+}
+
+export const EVENT_CONTRACT_REGISTRY: Record<
+  KnownDomainEventType,
+  EventContractDefinition
+> = {
+  [DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_INVITED_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_INVITED_V1,
+    eventVersion: 1,
+    producerModule: 'tenant-invitations',
+    aggregateType: 'tenant_invitation',
+    description: 'Emitted when a workspace invitation is issued or re-issued.',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      validateRequiredUuid(payload, 'invitationId', errors);
+      validateRequiredString(payload, 'invitedEmail', errors);
+      validateRequiredString(payload, 'membershipType', errors);
+      validateRequiredUuid(payload, 'invitedByUserId', errors);
+      if (!isIsoTimestamp(payload.expiresAt)) {
+        errors.push('payload.expiresAt must be a valid ISO timestamp');
+      }
+      return errors;
+    },
+  },
+  [DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_ACTIVATED_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_ACTIVATED_V1,
+    eventVersion: 1,
+    producerModule: 'tenant-invitations',
+    aggregateType: 'tenant_membership',
+    description: 'Emitted when an invited or pending tenant membership becomes active.',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      validateRequiredUuid(payload, 'membershipId', errors);
+      validateRequiredUuid(payload, 'userId', errors);
+      validateRequiredUuid(payload, 'activatedByUserId', errors);
+      return errors;
+    },
+  },
+  [DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_STATUS_CHANGED_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_STATUS_CHANGED_V1,
+    eventVersion: 1,
+    producerModule: 'tenant-memberships',
+    aggregateType: 'tenant_membership',
+    description: 'Emitted when a tenant membership transitions status (suspend, reactivate, revoke).',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      validateRequiredUuid(payload, 'membershipId', errors);
+      validateRequiredString(payload, 'previousStatus', errors);
+      validateRequiredString(payload, 'currentStatus', errors);
+      validateRequiredString(payload, 'reason', errors);
+      validateRequiredUuid(payload, 'changedByUserId', errors);
+      return errors;
+    },
+  },
+  [DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_LEFT_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_LEFT_V1,
+    eventVersion: 1,
+    producerModule: 'tenant-memberships',
+    aggregateType: 'tenant_membership',
+    description: 'Emitted when a member voluntarily leaves a workspace.',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      validateRequiredUuid(payload, 'membershipId', errors);
+      validateRequiredUuid(payload, 'userId', errors);
+      return errors;
+    },
+  },
+  [DOMAIN_EVENT_TYPES.TENANT_OWNERSHIP_TRANSFERRED_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.TENANT_OWNERSHIP_TRANSFERRED_V1,
+    eventVersion: 1,
+    producerModule: 'tenant-memberships',
+    aggregateType: 'tenant',
+    description: 'Emitted when workspace primary ownership is transferred.',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      validateRequiredUuid(payload, 'previousOwnerMembershipId', errors);
+      validateRequiredUuid(payload, 'newOwnerMembershipId', errors);
+      validateRequiredUuid(payload, 'transferredByUserId', errors);
+      validateRequiredString(payload, 'reason', errors);
+      return errors;
+    },
+  },
+  [DOMAIN_EVENT_TYPES.TENANT_INVITATION_EXPIRED_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.TENANT_INVITATION_EXPIRED_V1,
+    eventVersion: 1,
+    producerModule: 'tenant-invitations',
+    aggregateType: 'tenant_invitation',
+    description: 'Emitted when scheduled maintenance sweeps expired workspace invitations.',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      if (typeof payload.expiredCount !== 'number' || payload.expiredCount < 0) {
+        errors.push('payload.expiredCount must be a non-negative number');
+      }
+      if (!isIsoTimestamp(payload.sweepTimestamp)) {
+        errors.push('payload.sweepTimestamp must be a valid ISO timestamp');
+      }
+      return errors;
+    },
+  },
+  [DOMAIN_EVENT_TYPES.TENANT_ROLE_ASSIGNED_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.TENANT_ROLE_ASSIGNED_V1,
+    eventVersion: 1,
+    producerModule: 'roles',
+    aggregateType: 'tenant_membership',
+    description: 'Emitted when role assignments for a tenant membership are replaced.',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      validateRequiredUuid(payload, 'membershipId', errors);
+      validateRequiredUuid(payload, 'assignedByUserId', errors);
+      if (!Array.isArray(payload.roleIds) || payload.roleIds.some((id) => !isUuidString(id))) {
+        errors.push('payload.roleIds must be an array of valid UUIDs');
+      }
+      return errors;
+    },
+  },
+  [DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+    eventVersion: 1,
+    producerModule: 'platform-events',
+    aggregateType: 'platform_probe',
+    description: 'Internal platform diagnostic event for verifying outbox and worker delivery.',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      validateRequiredString(payload, 'probeId', errors);
+      validateRequiredString(payload, 'message', errors);
+      return errors;
+    },
+  },
+};
+
+export function isKnownDomainEventType(eventType: string): eventType is KnownDomainEventType {
+  return Object.prototype.hasOwnProperty.call(EVENT_CONTRACT_REGISTRY, eventType);
+}
+
+export function getEventContract(
+  eventType: string,
+): EventContractDefinition | undefined {
+  if (!isKnownDomainEventType(eventType)) {
+    return undefined;
+  }
+  return EVENT_CONTRACT_REGISTRY[eventType];
+}
+
+export type DomainEventValidationResult =
+  | { valid: true; envelope: DomainEventEnvelope }
+  | { valid: false; errors: string[] };
+
+export interface ValidateEnvelopeOptions {
+  readonly requireKnownContract?: boolean;
+}
+
+export function validateDomainEventEnvelope(
+  input: unknown,
+  options: ValidateEnvelopeOptions = { requireKnownContract: true },
+): DomainEventValidationResult {
+  if (!isPlainObject(input)) {
+    return { valid: false, errors: ['Event envelope must be a plain object'] };
+  }
+
+  const errors: string[] = [];
+
+  if (!isUuidString(input.eventId)) {
+    errors.push('eventId must be a valid UUID');
+  }
+
+  const eventType = input.eventType;
+  if (!isNonEmptyString(eventType)) {
+    errors.push('eventType must be a non-empty string');
+  } else {
+    const parsedVersion = parseEventTypeVersion(eventType);
+    if (parsedVersion === null) {
+      errors.push(
+        'eventType must follow <domain>.<aggregate>.<action>.v<version> naming convention',
+      );
+    } else if (input.eventVersion !== parsedVersion) {
+      errors.push(
+        `eventVersion (${String(input.eventVersion)}) must match eventType version suffix v${parsedVersion}`,
+      );
+    }
+  }
+
+  if (
+    typeof input.eventVersion !== 'number' ||
+    !Number.isInteger(input.eventVersion) ||
+    input.eventVersion < 1
+  ) {
+    errors.push('eventVersion must be a positive integer');
+  }
+
+  if (!isUuidString(input.tenantId)) {
+    errors.push('tenantId must be a valid UUID');
+  }
+
+  if (
+    input.organizationId !== undefined &&
+    input.organizationId !== null &&
+    !isUuidString(input.organizationId)
+  ) {
+    errors.push('organizationId must be a valid UUID when provided');
+  }
+
+  if (!isNonEmptyString(input.aggregateType)) {
+    errors.push('aggregateType must be a non-empty string');
+  }
+
+  if (!isNonEmptyString(input.aggregateId)) {
+    errors.push('aggregateId must be a non-empty string');
+  }
+
+  if (!isIsoTimestamp(input.occurredAt)) {
+    errors.push('occurredAt must be a valid ISO-8601 timestamp');
+  }
+
+  if (!isNonEmptyString(input.producerModule)) {
+    errors.push('producerModule must be a non-empty string');
+  }
+
+  if (!isNonEmptyString(input.correlationId)) {
+    errors.push('correlationId must be a non-empty string');
+  }
+
+  if (
+    input.causationId !== undefined &&
+    input.causationId !== null &&
+    !isNonEmptyString(input.causationId)
+  ) {
+    errors.push('causationId must be a non-empty string when provided');
+  }
+
+  if (!isPlainObject(input.payload)) {
+    errors.push('payload must be a plain object');
+  }
+
+  if (
+    input.metadata !== undefined &&
+    input.metadata !== null &&
+    !isPlainObject(input.metadata)
+  ) {
+    errors.push('metadata must be a plain object when provided');
+  }
+
+  if (isNonEmptyString(eventType)) {
+    const contract = getEventContract(eventType);
+    if (!contract) {
+      if (options.requireKnownContract !== false) {
+        errors.push(`Unknown domain event contract: ${eventType}`);
+      }
+    } else if (isPlainObject(input.payload)) {
+      if (contract.eventVersion !== input.eventVersion) {
+        errors.push(
+          `Contract ${eventType} requires eventVersion=${contract.eventVersion}`,
+        );
+      }
+      errors.push(...contract.validatePayload(input.payload));
+    }
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    envelope: input as unknown as DomainEventEnvelope,
+  };
+}

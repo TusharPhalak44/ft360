@@ -1,0 +1,267 @@
+import { randomUUID } from 'node:crypto';
+import {
+  DOMAIN_EVENT_TYPES,
+  isValidDomainEventName,
+  parseEventTypeVersion,
+  validateDomainEventEnvelope,
+} from '@ft360/shared-types';
+import { AppModule } from '../../src/app.module';
+import type { QueryExecutor } from '../../src/database/database.types';
+import { AuthModule } from '../../src/modules/auth/auth.module';
+import {
+  ConsumerRegistry,
+  EventDispatcher,
+  InvalidDomainEventContractError,
+  OutboxRelayWorkerService,
+  PlatformDomainEventPublisher,
+  computeExponentialBackoffSeconds,
+  type EventConsumer,
+  type IdempotencyRepository,
+  type OutboxEventRecord,
+  type OutboxRepository,
+} from '../../src/platform/events';
+
+const TENANT_ID = '0195f3a2-7c40-7b12-9a10-4e8d21b9d100';
+const CORR_ID = '0195f3a2-7c40-7b12-9a10-4e8d21b9d200';
+
+describe('Platform P2 — Domain Event Contracts, Publisher, Dispatcher & Decoupling (Unit)', () => {
+  describe('DomainEventEnvelope & EventContractRegistry', () => {
+    it('validates canonical <domain>.<aggregate>.<action>.v<version> names and versions', () => {
+      expect(isValidDomainEventName('tenant.membership.invited.v1')).toBe(true);
+      expect(isValidDomainEventName('platform.system.ping.v12')).toBe(true);
+      expect(isValidDomainEventName('invalid_name')).toBe(false);
+      expect(isValidDomainEventName('tenant.membership.invited.v0')).toBe(false);
+      expect(parseEventTypeVersion('tenant.membership.invited.v3')).toBe(3);
+    });
+
+    it('accepts a valid known domain event envelope', () => {
+      const result = validateDomainEventEnvelope({
+        eventId: randomUUID(),
+        eventType: DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+        eventVersion: 1,
+        tenantId: TENANT_ID,
+        aggregateType: 'platform_probe',
+        aggregateId: 'probe-1',
+        occurredAt: new Date().toISOString(),
+        producerModule: 'platform-events',
+        correlationId: CORR_ID,
+        payload: {
+          probeId: 'probe-1',
+          message: 'hello',
+        },
+      });
+
+      expect(result.valid).toBe(true);
+    });
+
+    it('rejects mismatched version, missing payload fields, and unknown contracts', () => {
+      const mismatched = validateDomainEventEnvelope({
+        eventId: randomUUID(),
+        eventType: DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+        eventVersion: 2,
+        tenantId: TENANT_ID,
+        aggregateType: 'platform_probe',
+        aggregateId: 'probe-1',
+        occurredAt: new Date().toISOString(),
+        producerModule: 'platform-events',
+        correlationId: CORR_ID,
+        payload: { probeId: '', message: '' },
+      });
+      expect(mismatched.valid).toBe(false);
+
+      const unknown = validateDomainEventEnvelope({
+        eventId: randomUUID(),
+        eventType: 'custom.domain.unknown.v1',
+        eventVersion: 1,
+        tenantId: TENANT_ID,
+        aggregateType: 'custom',
+        aggregateId: '1',
+        occurredAt: new Date().toISOString(),
+        producerModule: 'custom',
+        correlationId: CORR_ID,
+        payload: {},
+      });
+      expect(unknown.valid).toBe(false);
+    });
+  });
+
+  describe('PlatformDomainEventPublisher', () => {
+    it('rejects invalid contracts before calling OutboxRepository', async () => {
+      const insertInTransaction = jest.fn();
+      const publisher = new PlatformDomainEventPublisher({
+        insertInTransaction,
+      } as unknown as OutboxRepository);
+
+      const badEnvelope = publisher.buildEnvelope({
+        eventType: DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+        tenantId: 'not-a-uuid',
+        aggregateType: 'platform_probe',
+        aggregateId: 'p1',
+        producerModule: 'platform-events',
+        correlationId: CORR_ID,
+        payload: { probeId: 'p1', message: 'ok' },
+      });
+
+      await expect(
+        publisher.publishInTransaction({} as QueryExecutor, badEnvelope),
+      ).rejects.toThrow(InvalidDomainEventContractError);
+      expect(insertInTransaction).not.toHaveBeenCalled();
+    });
+
+    it('delegates valid envelopes to OutboxRepository.insertInTransaction', async () => {
+      const fakeRecord = { id: randomUUID() } as OutboxEventRecord;
+      const insertInTransaction = jest.fn().mockResolvedValue(fakeRecord);
+      const publisher = new PlatformDomainEventPublisher({
+        insertInTransaction,
+      } as unknown as OutboxRepository);
+
+      const envelope = publisher.buildEnvelope({
+        eventType: DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+        tenantId: TENANT_ID,
+        aggregateType: 'platform_probe',
+        aggregateId: 'p1',
+        producerModule: 'platform-events',
+        correlationId: CORR_ID,
+        payload: { probeId: 'p1', message: 'ok' },
+      });
+
+      const tx = {} as QueryExecutor;
+      const saved = await publisher.publishInTransaction(tx, envelope);
+      expect(saved).toBe(fakeRecord);
+      expect(insertInTransaction).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('ConsumerRegistry & EventDispatcher', () => {
+    function makeRecord(overrides: Partial<OutboxEventRecord> = {}): OutboxEventRecord {
+      return {
+        id: randomUUID(),
+        eventId: randomUUID(),
+        eventType: DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+        eventVersion: 1,
+        tenantId: TENANT_ID,
+        organizationId: null,
+        aggregateType: 'platform_probe',
+        aggregateId: 'probe-1',
+        producerModule: 'platform-events',
+        correlationId: CORR_ID,
+        causationId: null,
+        payload: { probeId: 'probe-1', message: 'ping' },
+        metadata: {},
+        occurredAt: new Date().toISOString(),
+        status: 'PROCESSING',
+        attemptCount: 1,
+        maxAttempts: 5,
+        availableAt: new Date().toISOString(),
+        leaseOwner: 'worker-1',
+        leaseExpiresAt: new Date(Date.now() + 60000).toISOString(),
+        lastErrorCode: null,
+        lastErrorMessage: null,
+        publishedAt: null,
+        deadLetteredAt: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        ...overrides,
+      };
+    }
+
+    it('rejects duplicate consumer registrations', () => {
+      const registry = new ConsumerRegistry();
+      const consumer: EventConsumer = {
+        consumerName: 'audit-projection',
+        subscribedEventTypes: [DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1],
+        handle: async () => undefined,
+      };
+      registry.registerConsumer(consumer);
+      expect(() => registry.registerConsumer(consumer)).toThrow(
+        /Duplicate event consumer registration/,
+      );
+    });
+
+    it('isolates consumer failures, enforces inbox idempotency, and computes exponential backoff', async () => {
+      const registry = new ConsumerRegistry();
+      const handleA = jest.fn().mockRejectedValue(new Error('downstream timeout'));
+      const handleB = jest.fn().mockResolvedValue(undefined);
+
+      registry.registerConsumer({
+        consumerName: 'consumer-a',
+        subscribedEventTypes: [DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1],
+        handle: handleA,
+      });
+      registry.registerConsumer({
+        consumerName: 'consumer-b',
+        subscribedEventTypes: [DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1],
+        handle: handleB,
+      });
+
+      const outboxRepo = {
+        claimBatch: jest.fn(),
+        markPublished: jest.fn().mockResolvedValue(true),
+        markFailed: jest.fn().mockResolvedValue('PENDING'),
+      } as unknown as OutboxRepository;
+
+      const idempotencyRepo = {
+        beginConsumption: jest
+          .fn()
+          .mockResolvedValueOnce('ACQUIRED')
+          .mockResolvedValueOnce('ACQUIRED')
+          .mockResolvedValueOnce('ACQUIRED')
+          .mockResolvedValueOnce('ALREADY_PROCESSED'),
+        completeConsumption: jest.fn().mockResolvedValue(true),
+        failConsumption: jest.fn().mockResolvedValue(true),
+      } as unknown as IdempotencyRepository;
+
+      const dispatcher = new EventDispatcher(outboxRepo, idempotencyRepo, registry);
+      const record = makeRecord({ attemptCount: 2 });
+
+      const firstOutcome = await dispatcher.dispatchOutboxRecord(record, 'worker-1');
+      expect(firstOutcome.finalOutboxStatus).toBe('PENDING');
+      expect(handleA).toHaveBeenCalledTimes(1);
+      expect(handleB).toHaveBeenCalledTimes(1);
+      expect(idempotencyRepo.failConsumption).toHaveBeenCalledWith(
+        record.eventId,
+        'consumer-a',
+        'Error',
+        'downstream timeout',
+      );
+      expect(idempotencyRepo.completeConsumption).toHaveBeenCalledWith(
+        record.eventId,
+        'consumer-b',
+      );
+      expect(outboxRepo.markFailed).toHaveBeenCalledWith(
+        record.id,
+        'worker-1',
+        'Error',
+        'downstream timeout',
+        computeExponentialBackoffSeconds(2),
+      );
+
+      handleA.mockResolvedValueOnce(undefined);
+      const secondOutcome = await dispatcher.dispatchOutboxRecord(
+        { ...record, attemptCount: 3 },
+        'worker-1',
+      );
+      expect(secondOutcome.finalOutboxStatus).toBe('PUBLISHED');
+      expect(handleA).toHaveBeenCalledTimes(2);
+      expect(handleB).toHaveBeenCalledTimes(1);
+      expect(secondOutcome.consumerResults).toEqual([
+        { consumerName: 'consumer-a', status: 'PROCESSED' },
+        { consumerName: 'consumer-b', status: 'SKIPPED_ALREADY_PROCESSED' },
+      ]);
+    });
+  });
+
+  describe('AuthModule & Worker Decoupling', () => {
+    it('does not mark AuthModule as @Global()', () => {
+      const isGlobal = Reflect.getMetadata('__module:global__', AuthModule);
+      expect(isGlobal).toBeUndefined();
+    });
+
+    it('does not wire OutboxRelayWorkerService into HTTP AppModule', () => {
+      const imports = Reflect.getMetadata('imports', AppModule) as unknown[];
+      const providers = Reflect.getMetadata('providers', AppModule) as unknown[];
+      expect(imports).not.toContain(OutboxRelayWorkerService);
+      expect(providers).not.toContain(OutboxRelayWorkerService);
+    });
+  });
+});

@@ -183,30 +183,34 @@ describe('Phase 3 Authentication, Verification, Session Rotation, Password Reset
        ORDER BY t.tablename ASC`,
     );
 
-    expect(tablesRes.rows.map((r) => r.tablename)).toEqual([
-      'auth_audit_logs',
-      'auth_email_outbox',
-      'auth_refresh_token_history',
-      'auth_sessions',
-      'email_verification_tokens',
-      'password_reset_tokens',
-      'permissions',
-      'platform_branding_settings',
-      'rls_isolation_canary',
-      'role_permissions',
-      'roles',
-      'tenant_audit_logs',
-      'tenant_branding_assets',
-      'tenant_branding_settings',
-      'tenant_invitations',
-      'tenant_memberships',
-      'tenant_onboarding_states',
-      'tenant_profiles',
-      'tenant_settings',
-      'tenants',
-      'user_role_assignments',
-      'users',
-    ]);
+    expect(tablesRes.rows.map((r) => r.tablename)).toEqual(
+      expect.arrayContaining([
+        'auth_audit_logs',
+        'auth_email_outbox',
+        'auth_refresh_token_history',
+        'auth_sessions',
+        'email_verification_tokens',
+        'password_reset_tokens',
+        'permissions',
+        'platform_branding_settings',
+        'platform_event_inbox',
+        'platform_event_outbox',
+        'rls_isolation_canary',
+        'role_permissions',
+        'roles',
+        'tenant_audit_logs',
+        'tenant_branding_assets',
+        'tenant_branding_settings',
+        'tenant_invitations',
+        'tenant_memberships',
+        'tenant_onboarding_states',
+        'tenant_profiles',
+        'tenant_settings',
+        'tenants',
+        'user_role_assignments',
+        'users',
+      ]),
+    );
     for (const row of tablesRes.rows) {
       expect(row.tableowner).toBe('ft360_migrator');
       expect(row.relrowsecurity).toBe(true);

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module';
 import { FoundationDbModule } from '../foundation-db/foundation-db.module';
 import { PublicInvitationsController } from './public-invitations.controller';
 import { TenantInvitationsRepository } from './tenant-invitations.repository';
@@ -6,7 +7,7 @@ import { TenantInvitationsService } from './tenant-invitations.service';
 import { WorkspaceInvitationsController } from './workspace-invitations.controller';
 
 @Module({
-  imports: [FoundationDbModule],
+  imports: [AuthModule, FoundationDbModule],
   controllers: [WorkspaceInvitationsController, PublicInvitationsController],
   providers: [TenantInvitationsRepository, TenantInvitationsService],
   exports: [TenantInvitationsService],
