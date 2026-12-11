@@ -60,7 +60,8 @@ export class TenantTransactionManager {
         `SELECT
            set_config('app.current_tenant_id', $1, true),
            set_config('app.current_user_id', $2, true),
-           set_config('app.is_super_admin', 'false', true)`,
+           set_config('app.is_super_admin', 'false', true),
+           set_config('app.is_platform_worker', 'false', true)`,
         [normalizedTenantId, normalizedUserId],
       );
 
@@ -325,7 +326,7 @@ export class TenantTransactionManager {
 
   private async sanitizeSessionVariables(client: PoolClient): Promise<void> {
     await client.query(
-      'RESET app.current_tenant_id; RESET app.current_user_id; RESET app.is_super_admin;',
+      'RESET app.current_tenant_id; RESET app.current_user_id; RESET app.is_super_admin; RESET app.is_platform_worker;',
     );
   }
 }

@@ -1,5 +1,5 @@
 import { BullModule } from '@nestjs/bullmq';
-import { Global, Module } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { CsrfProtectionGuard } from '../../common/csrf-protection.guard';
 import { JwtAuthGuard } from '../../common/jwt-auth.guard';
 import { PlatformSuperAdminGuard } from '../../common/platform-super-admin.guard';
@@ -21,7 +21,6 @@ import { PasswordHashService } from './password-hash.service';
 import { RedisSessionCacheService } from './session-cache.service';
 import { TokenService } from './token.service';
 
-@Global()
 @Module({
   imports: [
     FoundationDbModule,

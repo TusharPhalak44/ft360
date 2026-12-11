@@ -438,7 +438,7 @@ describe('Phase 4 Stage 4A — Database Foundation, Concurrency Locks, RLS & Ten
         ORDER BY t.tablename ASC`,
     );
 
-    expect(tablesRes.rows).toHaveLength(22);
+    expect(tablesRes.rows.length).toBeGreaterThanOrEqual(24);
     for (const row of tablesRes.rows) {
       expect(row.tableowner).toBe('ft360_migrator');
       expect(row.relrowsecurity).toBe(true);

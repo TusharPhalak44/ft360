@@ -1,0 +1,503 @@
+import { randomUUID } from 'node:crypto';
+import type { INestApplicationContext } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { Pool } from 'pg';
+import { DOMAIN_EVENT_TYPES } from '@ft360/shared-types';
+import { AppModule } from '../../src/app.module';
+import { APP_CONFIG, loadAppConfig, type AppEnvConfig } from '../../src/config/env.config';
+import { DatabasePoolService } from '../../src/database/database-pool.service';
+import { TenantTransactionManager } from '../../src/database/tenant-transaction.manager';
+import {
+  ConsumerRegistry,
+  EventDispatcher,
+  IdempotencyRepository,
+  OutboxRelayWorkerService,
+  OutboxRepository,
+  PlatformDomainEventPublisher,
+  ScheduledInvitationExpiryService,
+  type EventConsumer,
+} from '../../src/platform/events';
+import { WorkerModule } from '../../src/worker.module';
+
+jest.setTimeout(60000);
+
+describe('Platform P2 — Transactional Outbox, Worker, Idempotency & RLS (Integration)', () => {
+  let apiApp: INestApplicationContext;
+  let workerApp: INestApplicationContext;
+  let config: AppEnvConfig;
+  let migratorPool: Pool;
+
+  let txManager: TenantTransactionManager;
+  let dbPool: DatabasePoolService;
+  let publisher: PlatformDomainEventPublisher;
+  let outboxRepo: OutboxRepository;
+  let idempotencyRepo: IdempotencyRepository;
+  let consumerRegistry: ConsumerRegistry;
+  let dispatcher: EventDispatcher;
+  let expiryService: ScheduledInvitationExpiryService;
+
+  let tenantAId: string;
+  let tenantBId: string;
+  let userAId: string;
+  let userBId: string;
+  const corrId = randomUUID();
+  const registeredTestConsumers: string[] = [];
+
+  beforeAll(async () => {
+    process.env.FT360_WORKER_POLLING_DISABLED = 'true';
+    config = loadAppConfig();
+    migratorPool = new Pool({ connectionString: config.database.migratorUrl });
+
+    const [apiModuleRef, workerModuleRef] = await Promise.all([
+      Test.createTestingModule({ imports: [AppModule] }).compile(),
+      Test.createTestingModule({ imports: [WorkerModule] }).compile(),
+    ]);
+
+    apiApp = apiModuleRef;
+    workerApp = workerModuleRef;
+    await apiApp.init();
+    await workerApp.init();
+
+    txManager = workerApp.get(TenantTransactionManager);
+    dbPool = workerApp.get(DatabasePoolService);
+    publisher = workerApp.get(PlatformDomainEventPublisher);
+    outboxRepo = workerApp.get(OutboxRepository);
+    idempotencyRepo = workerApp.get(IdempotencyRepository);
+    consumerRegistry = workerApp.get(ConsumerRegistry);
+    dispatcher = workerApp.get(EventDispatcher);
+    expiryService = workerApp.get(ScheduledInvitationExpiryService);
+
+    const suffix = randomUUID().slice(0, 8);
+    const uA = await migratorPool.query<{ id: string }>(
+      `INSERT INTO public.users (email, password_hash, full_name, status, email_verified)
+       VALUES ($1, 'hash', 'P2 User A', 'ACTIVE', TRUE) RETURNING id`,
+      [`p2-a-${suffix}@ft360.test`],
+    );
+    const uB = await migratorPool.query<{ id: string }>(
+      `INSERT INTO public.users (email, password_hash, full_name, status, email_verified)
+       VALUES ($1, 'hash', 'P2 User B', 'ACTIVE', TRUE) RETURNING id`,
+      [`p2-b-${suffix}@ft360.test`],
+    );
+    userAId = uA.rows[0].id;
+    userBId = uB.rows[0].id;
+
+    const tA = await migratorPool.query<{ id: string }>(
+      `INSERT INTO public.tenants (legal_name, display_name, slug, status)
+       VALUES ($1, $1, $2, 'ACTIVE') RETURNING id`,
+      [`P2 Tenant A ${suffix}`, `p2-a-${suffix}`],
+    );
+    const tB = await migratorPool.query<{ id: string }>(
+      `INSERT INTO public.tenants (legal_name, display_name, slug, status)
+       VALUES ($1, $1, $2, 'ACTIVE') RETURNING id`,
+      [`P2 Tenant B ${suffix}`, `p2-b-${suffix}`],
+    );
+    tenantAId = tA.rows[0].id;
+    tenantBId = tB.rows[0].id;
+  });
+
+  afterEach(() => {
+    while (registeredTestConsumers.length > 0) {
+      const name = registeredTestConsumers.pop()!;
+      consumerRegistry.unregisterConsumer(name);
+    }
+  });
+
+  afterAll(async () => {
+    delete process.env.FT360_WORKER_POLLING_DISABLED;
+    if (migratorPool && tenantAId && tenantBId) {
+      await migratorPool.query(
+        `DELETE FROM public.tenants WHERE id = ANY($1::uuid[])`,
+        [[tenantAId, tenantBId]],
+      );
+      await migratorPool.query(
+        `DELETE FROM public.users WHERE id = ANY($1::uuid[])`,
+        [[userAId, userBId]],
+      );
+    }
+    await apiApp?.close();
+    await workerApp?.close();
+    await migratorPool?.end();
+  });
+
+  it('separates HTTP API AppModule from background OutboxRelayWorkerService', () => {
+    expect(() => apiApp.get(OutboxRelayWorkerService, { strict: false })).toThrow();
+    expect(workerApp.get(OutboxRelayWorkerService)).toBeDefined();
+    expect(apiApp.get(APP_CONFIG)).toBeDefined();
+  });
+
+  it('persists outbox events atomically on commit and rolls back on transaction failure', async () => {
+    const committedEventId = randomUUID();
+    const rolledBackEventId = randomUUID();
+
+    await txManager.withTenantTransaction(
+      { tenantId: tenantAId, actorUserId: userAId, correlationId: corrId },
+      async (tx) => {
+        const envelope = publisher.buildEnvelope({
+          eventId: committedEventId,
+          eventType: DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+          tenantId: tenantAId,
+          aggregateType: 'platform_probe',
+          aggregateId: 'commit-1',
+          producerModule: 'platform-events',
+          correlationId: corrId,
+          payload: { probeId: 'commit-1', message: 'committed' },
+        });
+        await publisher.publishInTransaction(tx, envelope);
+      },
+    );
+
+    await expect(
+      txManager.withTenantTransaction(
+        { tenantId: tenantAId, actorUserId: userAId, correlationId: corrId },
+        async (tx) => {
+          const envelope = publisher.buildEnvelope({
+            eventId: rolledBackEventId,
+            eventType: DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+            tenantId: tenantAId,
+            aggregateType: 'platform_probe',
+            aggregateId: 'rollback-1',
+            producerModule: 'platform-events',
+            correlationId: corrId,
+            payload: { probeId: 'rollback-1', message: 'rolled-back' },
+          });
+          await publisher.publishInTransaction(tx, envelope);
+          throw new Error('Simulated domain failure');
+        },
+      ),
+    ).rejects.toThrow('Simulated domain failure');
+
+    const rows = await migratorPool.query<{ event_id: string }>(
+      `SELECT event_id FROM public.platform_event_outbox WHERE event_id = ANY($1::uuid[])`,
+      [[committedEventId, rolledBackEventId]],
+    );
+    expect(rows.rows.map((r) => r.event_id)).toEqual([committedEventId]);
+  });
+
+  it('enforces FORCE RLS tenant isolation on platform_event_outbox', async () => {
+    const unscoped = await dbPool.queryUnscoped(
+      `SELECT id FROM public.platform_event_outbox WHERE tenant_id = $1`,
+      [tenantAId],
+    );
+    expect(unscoped.rows).toHaveLength(0);
+
+    const crossTenant = await txManager.withTenantTransaction(
+      { tenantId: tenantBId, actorUserId: userBId, correlationId: corrId },
+      async (tx) => outboxRepo.listByTenant(tx, tenantAId, 20),
+    );
+    expect(crossTenant).toHaveLength(0);
+  });
+
+  it('prevents duplicate worker claims with FOR UPDATE SKIP LOCKED and supports lease recovery', async () => {
+    await migratorPool.query(
+      `DELETE FROM public.platform_event_outbox WHERE tenant_id = $1`,
+      [tenantAId],
+    );
+
+    const eventIds = [randomUUID(), randomUUID()];
+    await txManager.withTenantTransaction(
+      { tenantId: tenantAId, actorUserId: userAId, correlationId: corrId },
+      async (tx) => {
+        for (const eventId of eventIds) {
+          await publisher.publishInTransaction(
+            tx,
+            publisher.buildEnvelope({
+              eventId,
+              eventType: DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+              tenantId: tenantAId,
+              aggregateType: 'platform_probe',
+              aggregateId: eventId,
+              producerModule: 'platform-events',
+              correlationId: corrId,
+              payload: { probeId: eventId, message: 'claim-test' },
+            }),
+          );
+        }
+      },
+    );
+
+    const [claimA, claimB] = await Promise.all([
+      outboxRepo.claimBatch('worker-a', 1, 60),
+      outboxRepo.claimBatch('worker-b', 1, 60),
+    ]);
+
+    expect(claimA).toHaveLength(1);
+    expect(claimB).toHaveLength(1);
+    expect(claimA[0].id).not.toBe(claimB[0].id);
+
+    await migratorPool.query(
+      `UPDATE public.platform_event_outbox
+          SET lease_expires_at = NOW() - interval '10 seconds'
+        WHERE id = $1`,
+      [claimA[0].id],
+    );
+
+    const reclaimed = await outboxRepo.claimBatch('worker-recovery', 5, 60);
+    expect(reclaimed.some((r) => r.id === claimA[0].id)).toBe(true);
+  });
+
+  it('handles consumer failure isolation, inbox idempotency, dead-lettering, and replay', async () => {
+    await migratorPool.query(
+      `DELETE FROM public.platform_event_outbox WHERE tenant_id = $1`,
+      [tenantAId],
+    );
+
+    const eventId = randomUUID();
+    const saved = await txManager.withTenantTransaction(
+      { tenantId: tenantAId, actorUserId: userAId, correlationId: corrId },
+      async (tx) =>
+        publisher.publishInTransaction(
+          tx,
+          publisher.buildEnvelope({
+            eventId,
+            eventType: DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+            tenantId: tenantAId,
+            aggregateType: 'platform_probe',
+            aggregateId: 'poison-1',
+            producerModule: 'platform-events',
+            correlationId: corrId,
+            payload: { probeId: 'poison-1', message: 'retry-test' },
+          }),
+          { maxAttempts: 2 },
+        ),
+    );
+
+    let failAlways = true;
+    const flakyCalls: string[] = [];
+    const steadyCalls: string[] = [];
+
+    const flakyConsumer: EventConsumer = {
+      consumerName: 'p2-flaky-consumer',
+      subscribedEventTypes: [DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1],
+      handle: async (env) => {
+        flakyCalls.push(env.eventId);
+        if (failAlways) {
+          throw new Error('simulated transient outage');
+        }
+      },
+    };
+    const steadyConsumer: EventConsumer = {
+      consumerName: 'p2-steady-consumer',
+      subscribedEventTypes: [DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1],
+      handle: async (env) => {
+        steadyCalls.push(env.eventId);
+      },
+    };
+
+    consumerRegistry.registerConsumer(flakyConsumer);
+    consumerRegistry.registerConsumer(steadyConsumer);
+    registeredTestConsumers.push(flakyConsumer.consumerName, steadyConsumer.consumerName);
+
+    const attempt1 = await dispatcher.pollAndDispatchBatch('worker-retry-1', 10, 60);
+    expect(attempt1[0].finalOutboxStatus).toBe('PENDING');
+    expect(steadyCalls).toHaveLength(1);
+    expect(flakyCalls).toHaveLength(1);
+
+    await migratorPool.query(
+      `UPDATE public.platform_event_outbox SET available_at = NOW() WHERE id = $1`,
+      [saved.id],
+    );
+
+    const attempt2 = await dispatcher.pollAndDispatchBatch('worker-retry-2', 10, 60);
+    expect(attempt2[0].finalOutboxStatus).toBe('DEAD_LETTERED');
+    expect(steadyCalls).toHaveLength(1);
+    expect(flakyCalls).toHaveLength(2);
+
+    failAlways = false;
+    const replayed = await outboxRepo.replayEvent(saved.id);
+    expect(replayed).toBe(true);
+
+    const attempt3 = await dispatcher.pollAndDispatchBatch('worker-replay', 10, 60);
+    expect(attempt3[0].finalOutboxStatus).toBe('PUBLISHED');
+    expect(steadyCalls).toHaveLength(1);
+    expect(flakyCalls).toHaveLength(3);
+    expect(idempotencyRepo).toBeDefined();
+  });
+
+  it('executes scheduled stale workspace invitation expiry via fn_tenant_expire_stale_invitations', async () => {
+    const roleRes = await migratorPool.query<{ id: string }>(
+      `INSERT INTO public.roles (tenant_id, slug, name)
+       VALUES ($1, $2, 'P2 Member') RETURNING id`,
+      [tenantAId, `p2-member-${randomUUID().slice(0, 6)}`],
+    );
+    const targetRoleId = roleRes.rows[0].id;
+    const tokenHash = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
+    const inv = await migratorPool.query<{ id: string }>(
+      `INSERT INTO public.tenant_invitations (
+         tenant_id, invited_email, membership_type, target_role_id, token_hash,
+         status, invited_by_user_id, created_at, expires_at
+       ) VALUES ($1, $2, 'INTERNAL', $3, $4, 'PENDING', $5, NOW() - interval '2 hours', NOW() - interval '1 hour')
+       RETURNING id`,
+      [tenantAId, `expired-${randomUUID().slice(0, 6)}@ft360.test`, targetRoleId, tokenHash, userAId],
+    );
+
+    const res = await expiryService.expireStaleInvitations(50, tenantAId);
+    expect(res.expiredCount).toBeGreaterThanOrEqual(1);
+
+    const check = await migratorPool.query<{ status: string }>(
+      `SELECT status FROM public.tenant_invitations WHERE id = $1`,
+      [inv.rows[0].id],
+    );
+    expect(check.rows[0].status).toBe('EXPIRED');
+  });
+
+  it('prevents concurrent duplicate consumer execution and fences stale workers after inbox lease expiry', async () => {
+    const eventId = randomUUID();
+    const consumerName = `fenced-consumer-${randomUUID().slice(0, 6)}`;
+
+    // 1. Two workers concurrently attempt to acquire the same consumer
+    const [acqA, acqB] = await Promise.all([
+      idempotencyRepo.beginConsumption(
+        tenantAId,
+        eventId,
+        DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+        consumerName,
+        corrId,
+        'worker-a',
+        30,
+      ),
+      idempotencyRepo.beginConsumption(
+        tenantAId,
+        eventId,
+        DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+        consumerName,
+        corrId,
+        'worker-b',
+        30,
+      ),
+    ]);
+
+    const acquired = [acqA, acqB].filter((a) => a.state === 'ACQUIRED');
+    const inProgress = [acqA, acqB].filter((a) => a.state === 'IN_PROGRESS');
+    expect(acquired).toHaveLength(1);
+    expect(inProgress).toHaveLength(1);
+    const firstToken = acquired[0].leaseToken!;
+    const firstWorker = acqA.state === 'ACQUIRED' ? 'worker-a' : 'worker-b';
+    const secondWorker = firstWorker === 'worker-a' ? 'worker-b' : 'worker-a';
+
+    // 2. Simulate first worker crashing / running beyond its lease (expire inbox lease)
+    await migratorPool.query(
+      `UPDATE public.platform_event_inbox
+          SET lease_expires_at = NOW() - interval '5 seconds'
+        WHERE event_id = $1 AND consumer_name = $2`,
+      [eventId, consumerName],
+    );
+
+    // 3. Second worker recovers after inbox lease expiry and acquires a new leaseToken
+    const recovered = await idempotencyRepo.beginConsumption(
+      tenantAId,
+      eventId,
+      DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+      consumerName,
+      corrId,
+      secondWorker,
+      30,
+    );
+    expect(recovered.state).toBe('ACQUIRED');
+    expect(recovered.leaseToken).toBeTruthy();
+    expect(recovered.leaseToken).not.toBe(firstToken);
+
+    // 4. Stale first worker attempts completion & failure with old token -> both fenced (false)
+    const staleComplete = await idempotencyRepo.completeConsumption(
+      eventId,
+      consumerName,
+      firstWorker,
+      firstToken,
+    );
+    expect(staleComplete).toBe(false);
+
+    const staleFail = await idempotencyRepo.failConsumption(
+      eventId,
+      consumerName,
+      firstWorker,
+      firstToken,
+      'STALE_ERR',
+      'should be fenced',
+    );
+    expect(staleFail).toBe(false);
+
+    // 5. Active second worker completes cleanly
+    const activeComplete = await idempotencyRepo.completeConsumption(
+      eventId,
+      consumerName,
+      secondWorker,
+      recovered.leaseToken!,
+    );
+    expect(activeComplete).toBe(true);
+
+    // 6. Previously completed consumer receiving the same event again is skipped (ALREADY_PROCESSED)
+    const duplicateDelivery = await idempotencyRepo.beginConsumption(
+      tenantAId,
+      eventId,
+      DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1,
+      consumerName,
+      corrId,
+      'worker-c',
+      30,
+    );
+    expect(duplicateDelivery).toEqual({
+      state: 'ALREADY_PROCESSED',
+      leaseToken: null,
+    });
+  });
+
+  it('rejects unauthorized HTTP/tenant-scoped calls to SECURITY DEFINER worker routines (42501)', async () => {
+    const fakeId = randomUUID();
+
+    // Unscoped HTTP pool (no app.is_platform_worker) must fail closed
+    await expect(
+      dbPool.queryUnscoped(`SELECT * FROM public.fn_platform_claim_outbox_events('rogue', 5, 30)`),
+    ).rejects.toThrow(/PLATFORM_WORKER_REQUIRED/);
+
+    await expect(
+      dbPool.queryUnscoped(`SELECT public.fn_platform_replay_outbox_event($1)`, [fakeId]),
+    ).rejects.toThrow(/PLATFORM_ADMIN_OR_WORKER_REQUIRED/);
+
+    // Tenant-scoped HTTP transactions must also fail closed on all worker routines
+    const tenantCalls: Array<{ sql: string; params: unknown[]; pattern: RegExp }> = [
+      {
+        sql: `SELECT * FROM public.fn_platform_claim_outbox_events('tenant-rogue', 5, 30)`,
+        params: [],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT public.fn_platform_mark_outbox_published($1, 'tenant-rogue')`,
+        params: [fakeId],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT public.fn_platform_mark_outbox_failed($1, 'tenant-rogue', 'ERR', 'msg', 10)`,
+        params: [fakeId],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT public.fn_platform_replay_outbox_event($1)`,
+        params: [fakeId],
+        pattern: /PLATFORM_ADMIN_OR_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT * FROM public.fn_platform_begin_event_consumption($1, $2, 'platform.system.ping.v1', 'c', 'corr', 'w', 30)`,
+        params: [tenantAId, fakeId],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT public.fn_platform_complete_event_consumption($1, 'c', 'w', $2)`,
+        params: [fakeId, fakeId],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+      {
+        sql: `SELECT public.fn_platform_fail_event_consumption($1, 'c', 'w', $2, 'ERR', 'msg')`,
+        params: [fakeId, fakeId],
+        pattern: /PLATFORM_WORKER_REQUIRED/,
+      },
+    ];
+
+    for (const checkCall of tenantCalls) {
+      await expect(
+        txManager.withTenantTransaction(
+          { tenantId: tenantAId, actorUserId: userAId, correlationId: corrId },
+          async (tx) => tx.query(checkCall.sql, checkCall.params),
+        ),
+      ).rejects.toThrow(checkCall.pattern);
+    }
+  });
+});
