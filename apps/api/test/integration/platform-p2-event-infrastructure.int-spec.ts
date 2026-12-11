@@ -317,31 +317,84 @@ describe('Platform P2 — Transactional Outbox, Worker, Idempotency & RLS (Integ
     expect(idempotencyRepo).toBeDefined();
   });
 
-  it('executes scheduled stale workspace invitation expiry via fn_tenant_expire_stale_invitations', async () => {
-    const roleRes = await migratorPool.query<{ id: string }>(
+  it('enforces worker-only global invitation expiry (rejects ft360_app even with app.is_super_admin=true) and respects batching/idempotency', async () => {
+    const roleARes = await migratorPool.query<{ id: string }>(
       `INSERT INTO public.roles (tenant_id, slug, name)
-       VALUES ($1, $2, 'P2 Member') RETURNING id`,
-      [tenantAId, `p2-member-${randomUUID().slice(0, 6)}`],
+       VALUES ($1, $2, 'P2 Member A') RETURNING id`,
+      [tenantAId, `p2-member-a-${randomUUID().slice(0, 6)}`],
     );
-    const targetRoleId = roleRes.rows[0].id;
-    const tokenHash = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
-    const inv = await migratorPool.query<{ id: string }>(
+    const roleBRes = await migratorPool.query<{ id: string }>(
+      `INSERT INTO public.roles (tenant_id, slug, name)
+       VALUES ($1, $2, 'P2 Member B') RETURNING id`,
+      [tenantBId, `p2-member-b-${randomUUID().slice(0, 6)}`],
+    );
+
+    const makeHash = () => randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
+    const staleA = await migratorPool.query<{ id: string }>(
+      `INSERT INTO public.tenant_invitations (
+         tenant_id, invited_email, membership_type, target_role_id, token_hash,
+         status, invited_by_user_id, created_at, expires_at
+       ) VALUES ($1, $2, 'INTERNAL', $3, $4, 'PENDING', $5, NOW() - interval '3 hours', NOW() - interval '2 hours')
+       RETURNING id`,
+      [tenantAId, `stale-a-${randomUUID().slice(0, 6)}@ft360.test`, roleARes.rows[0].id, makeHash(), userAId],
+    );
+    const staleB = await migratorPool.query<{ id: string }>(
       `INSERT INTO public.tenant_invitations (
          tenant_id, invited_email, membership_type, target_role_id, token_hash,
          status, invited_by_user_id, created_at, expires_at
        ) VALUES ($1, $2, 'INTERNAL', $3, $4, 'PENDING', $5, NOW() - interval '2 hours', NOW() - interval '1 hour')
        RETURNING id`,
-      [tenantAId, `expired-${randomUUID().slice(0, 6)}@ft360.test`, targetRoleId, tokenHash, userAId],
+      [tenantBId, `stale-b-${randomUUID().slice(0, 6)}@ft360.test`, roleBRes.rows[0].id, makeHash(), userBId],
+    );
+    const activeA = await migratorPool.query<{ id: string }>(
+      `INSERT INTO public.tenant_invitations (
+         tenant_id, invited_email, membership_type, target_role_id, token_hash,
+         status, invited_by_user_id, created_at, expires_at
+       ) VALUES ($1, $2, 'INTERNAL', $3, $4, 'PENDING', $5, NOW(), NOW() + interval '2 days')
+       RETURNING id`,
+      [tenantAId, `active-a-${randomUUID().slice(0, 6)}@ft360.test`, roleARes.rows[0].id, makeHash(), userAId],
     );
 
-    const res = await expiryService.expireStaleInvitations(50, tenantAId);
-    expect(res.expiredCount).toBeGreaterThanOrEqual(1);
+    // Test A: ft360_app cannot execute global expiry, even after setting app.is_super_admin = 'true'
+    const appClient = await dbPool.connectClient();
+    try {
+      await expect(
+        appClient.query(`SELECT public.fn_tenant_expire_stale_invitations(NULL, 50)`),
+      ).rejects.toThrow(/PLATFORM_WORKER_ROLE_REQUIRED/);
 
-    const check = await migratorPool.query<{ status: string }>(
-      `SELECT status FROM public.tenant_invitations WHERE id = $1`,
-      [inv.rows[0].id],
+      await appClient.query(`SELECT set_config('app.is_super_admin', 'true', false)`);
+      await expect(
+        appClient.query(`SELECT public.fn_tenant_expire_stale_invitations(NULL, 50)`),
+      ).rejects.toThrow(/PLATFORM_WORKER_ROLE_REQUIRED/);
+    } finally {
+      await appClient.query(`RESET app.is_super_admin`).catch(() => {});
+      appClient.release();
+    }
+
+    const beforeWorkerCheck = await migratorPool.query<{ id: string; status: string }>(
+      `SELECT id, status FROM public.tenant_invitations WHERE id = ANY($1::uuid[])`,
+      [[staleA.rows[0].id, staleB.rows[0].id, activeA.rows[0].id]],
     );
-    expect(check.rows[0].status).toBe('EXPIRED');
+    expect(beforeWorkerCheck.rows.every((r) => r.status === 'PENDING')).toBe(true);
+
+    // Test B: ft360_worker executes global expiry with batching and idempotency
+    const batchOne = await expiryService.expireStaleInvitations(1, null);
+    expect(batchOne.expiredCount).toBe(1);
+
+    const batchRest = await expiryService.expireStaleInvitations(50, null);
+    expect(batchRest.expiredCount).toBeGreaterThanOrEqual(1);
+
+    const idempotentRepeat = await expiryService.expireStaleInvitations(50, null);
+    expect(idempotentRepeat.expiredCount).toBe(0);
+
+    const afterWorkerCheck = await migratorPool.query<{ id: string; status: string }>(
+      `SELECT id, status FROM public.tenant_invitations WHERE id = ANY($1::uuid[])`,
+      [[staleA.rows[0].id, staleB.rows[0].id, activeA.rows[0].id]],
+    );
+    const statusById = new Map(afterWorkerCheck.rows.map((r) => [r.id, r.status]));
+    expect(statusById.get(staleA.rows[0].id)).toBe('EXPIRED');
+    expect(statusById.get(staleB.rows[0].id)).toBe('EXPIRED');
+    expect(statusById.get(activeA.rows[0].id)).toBe('PENDING');
   });
 
   it('prevents concurrent duplicate consumer execution and fences stale workers after inbox lease expiry', async () => {
