@@ -933,6 +933,7 @@ export interface TransferOwnershipResponsePayload {
 }
 
 export * from './events';
+export * from './entitlements';
 
 
 
