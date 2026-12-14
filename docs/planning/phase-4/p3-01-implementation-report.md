@@ -18,8 +18,12 @@
 
 ### C. Backend Platform Entitlements (`apps/api/src/platform/entitlements/`)
 - `CatalogRepository`: Unscoped/authenticated reads of active modules, features, plans, plan mappings, and add-ons.
-- `SubscriptionRepository`: Tenant-scoped subscription, item, add-on, override, optimistic-lock update, snapshot upsert, and idempotent `billing_events` persistence.
-- `EntitlementEvaluationService`: Deterministic precedence (`Core < Plan / All-Access < Subscription Items < Add-ons < Overrides`), PostgreSQL snapshot persistence, Redis cache (`entitlements:{tenantId}`) with authoritative PostgreSQL fallback, and cache invalidation.
+- `SubscriptionRepository`: Tenant-scoped subscription, item, add-on, override, optimistic-lock update, lightweight `getStoredEntitlementVersion` PK/lateral check, snapshot upsert, and idempotent `billing_events` persistence.
+- `EntitlementEvaluationService`:
+  - Deterministic precedence (`Core < Plan / All-Access < Subscription Items < Add-ons < Overrides`) with injectable `now` clock.
+  - Time-boundary enforcement: `TRIALING` requires `trialEndsAt > now`; `PAST_DUE` requires non-null `graceEndsAt > now`; expired parent subscriptions disable items and add-ons even before background worker sweeps; `SUSPENDED` subscriptions block permissive overrides (`ENABLE_MODULE`, `SET_FEATURE`, `SET_SEAT_LIMIT`, `SET_QUOTA`).
+  - Version-checked Redis/PostgreSQL consistency: `getEffectiveEntitlements` checks `organization_entitlements.entitlement_version` and live `trial_ends_at`/`grace_ends_at` in PostgreSQL via `getStoredEntitlementVersion` on every read; stale Redis versions, missing PostgreSQL snapshots, or cross-tenant payloads never grant access; PostgreSQL failure fails closed.
+  - Bounded staleness & invalidation contract: `executeEntitlementMutation(tx, tenantId, mutate)` runs subscription mutations + `recomputeAndPersistSnapshot` atomically in one transaction; `invalidateCache(tenantId)` runs post-commit (returning `boolean`), and even if Redis invalidation fails, zero stale authorization occurs because reads validate `entitlementVersion` against PostgreSQL.
 - `PlatformEntitlementsModule`: Wired into `AppModule`.
 
 ---

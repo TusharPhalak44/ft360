@@ -9,12 +9,13 @@
 
 ---
 
-## 2. Quality Gates & Test Results
-- `npm run check:no-orm`: **PASS** (`task-10196`)
-- `npm run lint`: **PASS** (`@ft360/api`, `@ft360/web`, `task-10196`)
-- `npm run typecheck`: **PASS** (`@ft360/shared-types`, `@ft360/api`, `@ft360/web`, `task-10196`)
-- `npm run build --workspace=@ft360/api`: **PASS** (`task-10196`)
-- Full Unit Suite (`test:unit`): **PASS** — **17/17 suites, 259/259 tests** (`113.266 s`, `task-10196`)
-- Focused P3-01 Integration (`platform-p3-01-entitlements.int-spec.ts`, `--detectOpenHandles`, no `--forceExit`): **PASS** — **3/3 tests** (`36.458 s`, `task-10208`)
-- Full Integration Suite (`test:integration -- --forceExit`): **PASS** — **17/17 suites, 111/111 tests** (`206.38 s`, `task-10215`)
+## 2. Quality Gates & Test Results (Post-Hardening)
+- `npm run check:no-orm`: **PASS** (`task-10302`)
+- `npm run lint`: **PASS** (`@ft360/api`, `@ft360/web`, `task-10302`)
+- `npm run typecheck`: **PASS** (`@ft360/shared-types`, `@ft360/api`, `@ft360/web`, `task-10302`)
+- `npm run build --workspace=@ft360/api`: **PASS** (`task-10302`)
+- Full Unit Suite (`test:unit`): **PASS** — **17/17 suites, 272/272 tests** (`103.055 s`, `task-10302`, including 16 P3-01 unit tests)
+- Focused P3-01 Integration (`platform-p3-01-entitlements.int-spec.ts`, `--detectOpenHandles`, no `--forceExit`): **PASS** — **4/4 tests** (`31.016 s`, `task-10319`)
+- Full Integration Suite (`test:integration -- --forceExit`): **PASS** — **17/17 suites, 112/112 tests** (`246.399 s`, `task-10319`)
+- Migration Status & Checksums (`0001`–`0018`): **PASS** (`APPLIED`, `ALL_CHECKSUMS_MATCH: true TOTAL: 18`, `task-10319`, `task-10329`)
 - `git diff --check`: **PASS**

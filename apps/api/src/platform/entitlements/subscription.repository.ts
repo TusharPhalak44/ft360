@@ -64,6 +64,14 @@ export interface BillingEventReceipt {
   readonly inserted: boolean;
 }
 
+export interface StoredEntitlementVersionRecord {
+  readonly entitlementVersion: number;
+  readonly subscriptionStatus: SubscriptionStatus | 'NONE';
+  readonly liveSubscriptionStatus: SubscriptionStatus | null;
+  readonly trialEndsAt: string | null;
+  readonly graceEndsAt: string | null;
+}
+
 @Injectable()
 export class SubscriptionRepository {
   async getActiveSubscription(
@@ -378,6 +386,42 @@ export class SubscriptionRepository {
       overrideValue: r.override_value ?? {},
       expiresAt: r.expires_at ? r.expires_at.toISOString() : null,
     }));
+  }
+
+  async getStoredEntitlementVersion(
+    tx: QueryExecutor,
+    tenantId: string,
+  ): Promise<StoredEntitlementVersionRecord | null> {
+    const res = await tx.query<{
+      entitlement_version: string | number;
+      subscription_status: SubscriptionStatus | 'NONE';
+      live_sub_status: SubscriptionStatus | null;
+      trial_ends_at: Date | null;
+      grace_ends_at: Date | null;
+    }>(
+      `SELECT oe.entitlement_version, oe.subscription_status,
+              s.status AS live_sub_status, s.trial_ends_at, s.grace_ends_at
+         FROM public.organization_entitlements oe
+         LEFT JOIN LATERAL (
+           SELECT status, trial_ends_at, grace_ends_at
+             FROM public.subscriptions
+            WHERE tenant_id = oe.tenant_id
+              AND status IN ('TRIALING', 'ACTIVE', 'PAST_DUE')
+            ORDER BY created_at DESC
+            LIMIT 1
+         ) s ON TRUE
+        WHERE oe.tenant_id = $1`,
+      [tenantId],
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      entitlementVersion: Number(r.entitlement_version),
+      subscriptionStatus: r.subscription_status,
+      liveSubscriptionStatus: r.live_sub_status,
+      trialEndsAt: r.trial_ends_at ? r.trial_ends_at.toISOString() : null,
+      graceEndsAt: r.grace_ends_at ? r.grace_ends_at.toISOString() : null,
+    };
   }
 
   async getStoredEntitlementSnapshot(

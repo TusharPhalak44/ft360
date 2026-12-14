@@ -274,4 +274,57 @@ describe('Platform P3-01 — Catalog, Subscriptions, Entitlements & Security (In
     );
     expect(workerSweep.rows[0].cnt).toBeGreaterThanOrEqual(0);
   });
+
+  it('rejects stale Redis cache after entitlement update and enforces trial expiry before worker sweep', async () => {
+    // 1. Prime Tenant A snapshot + Redis cache while HRMS is active
+    const beforeSnap = await txManager.withTenantTransaction(
+      { tenantId: tenantAId, actorUserId: userAId, correlationId: corrId },
+      async (tx) => evaluator.getEffectiveEntitlements(tx, tenantAId),
+    );
+    expect(beforeSnap.modules.hrms?.enabled).toBe(true);
+    const vBefore = beforeSnap.entitlementVersion;
+
+    // 2. Mutate subscription via executeEntitlementMutation WITHOUT invalidating Redis
+    await txManager.withTenantTransaction(
+      { tenantId: tenantAId, actorUserId: userAId, correlationId: corrId },
+      async (tx) => {
+        const sub = await subRepo.getActiveSubscription(tx, tenantAId);
+        expect(sub).not.toBeNull();
+        await evaluator.executeEntitlementMutation(tx, tenantAId, async () => {
+          await subRepo.cancelSubscriptionItem(tx, tenantAId, sub!.id, hrmsModuleId, true);
+        });
+      },
+    );
+
+    // 3. Read without invalidateCache: PG version bumped, so stale Redis entry MUST NOT grant HRMS
+    const afterSnap = await txManager.withTenantTransaction(
+      { tenantId: tenantAId, actorUserId: userAId, correlationId: corrId },
+      async (tx) => evaluator.getEffectiveEntitlements(tx, tenantAId),
+    );
+    expect(afterSnap.entitlementVersion).toBeGreaterThan(vBefore);
+    expect(afterSnap.modules.hrms?.enabled).toBe(false);
+
+    // 4. Tenant B creates an expired TRIALING subscription; getEffectiveEntitlements denies access even before worker sweep
+    const pastTrialEnd = new Date(Date.now() - 60_000);
+    await txManager.withTenantTransaction(
+      { tenantId: tenantBId, actorUserId: userBId, correlationId: corrId },
+      async (tx) => {
+        await subRepo.createSubscriptionWithItems(tx, {
+          tenantId: tenantBId,
+          planId: testPlanId,
+          status: 'TRIALING',
+          currentPeriodEnd: new Date(Date.now() + 86400_000),
+          trialEndsAt: pastTrialEnd,
+          items: [{ moduleId: hrmsModuleId, seatLimit: 5 }],
+          actorUserId: userBId,
+          correlationId: corrId,
+        });
+        await evaluator.recomputeAndPersistSnapshot(tx, tenantBId);
+        const snapB = await evaluator.getEffectiveEntitlements(tx, tenantBId);
+        expect(snapB.tenantId).toBe(tenantBId);
+        expect(snapB.subscriptionStatus).toBe('EXPIRED');
+        expect(snapB.modules.hrms?.enabled).toBe(false);
+      },
+    );
+  });
 });
