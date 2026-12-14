@@ -26,6 +26,7 @@ import { TenantMembershipsModule } from './modules/tenant-memberships/tenant-mem
 import { TenantOnboardingModule } from './modules/tenant-onboarding/tenant-onboarding.module';
 import { TenantRegistrationModule } from './modules/tenant-registration/tenant-registration.module';
 import { WorkspaceBoundaryModule } from './modules/workspace-boundary/workspace-boundary.module';
+import { WorkspaceEntitlementsModule } from './modules/workspace-entitlements/workspace-entitlements.module';
 
 @Module({
   imports: [
@@ -49,6 +50,7 @@ import { WorkspaceBoundaryModule } from './modules/workspace-boundary/workspace-
     OrganizationSettingsModule,
     OrganizationBrandingModule,
     WorkspaceBoundaryModule,
+    WorkspaceEntitlementsModule,
     PlatformBoundaryModule,
   ],
   providers: [
