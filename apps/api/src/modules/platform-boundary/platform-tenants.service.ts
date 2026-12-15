@@ -93,41 +93,49 @@ export class PlatformTenantsService {
         message: 'Slug must contain only lowercase letters, numbers, and hyphens.',
       });
     }
-    return this.txManager.withPlatformAdminTransaction(actorUserId, async (tx) => {
-      const existing = await tx.query<{ id: string }>(
-        `SELECT id FROM public.tenants WHERE slug = $1`,
-        [slug],
-      );
-      if (existing.rows.length > 0) {
-        throw new ConflictException({
-          code: 'TENANT_SLUG_EXISTS',
-          message: `Organization slug "${slug}" is already in use.`,
-        });
-      }
-
-      const tenantRes = await tx.query<{ id: string; slug: string; display_name: string }>(
-        `INSERT INTO public.tenants (legal_name, display_name, slug, status)
-         VALUES ($1, $1, $2, 'ACTIVE')
-         RETURNING id, slug, display_name`,
-        [input.name.trim(), slug],
-      );
-      const tenant = tenantRes.rows[0];
-
-      const adminEmail = input.adminEmail.trim().toLowerCase();
-      let userRes = await tx.query<{ id: string }>(
-        `SELECT id FROM public.users WHERE email = $1`,
-        [adminEmail],
-      );
-      if (userRes.rows.length === 0) {
-        const tempHash = await argon2.hash(randomBytes(24).toString('hex'));
-        userRes = await tx.query<{ id: string }>(
-          `INSERT INTO public.users (email, password_hash, full_name, status, is_platform_super_admin, email_verified)
-           VALUES ($1, $2, $3, 'ACTIVE', FALSE, FALSE)
-           RETURNING id`,
-          [adminEmail, tempHash, input.adminName.trim()],
+    const { tenant, adminUserId } = await this.txManager.withPlatformAdminTransaction(
+      actorUserId,
+      async (tx) => {
+        const existing = await tx.query<{ id: string }>(
+          `SELECT id FROM public.tenants WHERE slug = $1`,
+          [slug],
         );
-      }
-      const adminUserId = userRes.rows[0].id;
+        if (existing.rows.length > 0) {
+          throw new ConflictException({
+            code: 'TENANT_SLUG_EXISTS',
+            message: `Organization slug "${slug}" is already in use.`,
+          });
+        }
+
+        const tenantRes = await tx.query<{ id: string; slug: string; display_name: string }>(
+          `INSERT INTO public.tenants (legal_name, display_name, slug, status)
+           VALUES ($1, $1, $2, 'ACTIVE')
+           RETURNING id, slug, display_name`,
+          [input.name.trim(), slug],
+        );
+        const createdTenant = tenantRes.rows[0];
+
+        const adminEmail = input.adminEmail.trim().toLowerCase();
+        let userRes = await tx.query<{ id: string }>(
+          `SELECT id FROM public.users WHERE email = $1`,
+          [adminEmail],
+        );
+        if (userRes.rows.length === 0) {
+          const tempHash = await argon2.hash(randomBytes(24).toString('hex'));
+          userRes = await tx.query<{ id: string }>(
+            `INSERT INTO public.users (email, password_hash, full_name, status, is_platform_super_admin, email_verified)
+             VALUES ($1, $2, $3, 'ACTIVE', FALSE, FALSE)
+             RETURNING id`,
+            [adminEmail, tempHash, input.adminName.trim()],
+          );
+        }
+        return { tenant: createdTenant, adminUserId: userRes.rows[0].id };
+      },
+    );
+
+    return this.txManager.withPlatformAdminTransaction(
+      actorUserId,
+      async (tx) => {
 
       const memRes = await tx.query<{ id: string }>(
         `INSERT INTO public.tenant_memberships (tenant_id, user_id, status, is_primary_owner)
@@ -186,7 +194,9 @@ export class PlatformTenantsService {
       }
 
       return { tenantId: tenant.id, slug: tenant.slug, displayName: tenant.display_name, adminUserId };
-    });
+    },
+    tenant.id,
+  );
   }
 
   async updateTenantStatus(actorUserId: string, tenantId: string, status: 'ACTIVE' | 'SUSPENDED') {
