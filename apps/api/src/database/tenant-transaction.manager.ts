@@ -159,6 +159,7 @@ export class TenantTransactionManager {
   async withPlatformAdminTransaction<T>(
     actorSuperAdminUserId: string,
     work: (tx: QueryExecutor) => Promise<T>,
+    tenantId?: string,
   ): Promise<T> {
     if (!isValidUuid(actorSuperAdminUserId)) {
       throw new InvalidTenantContextError(
@@ -167,6 +168,8 @@ export class TenantTransactionManager {
     }
 
     const normalizedAdminId = actorSuperAdminUserId.trim().toLowerCase();
+    const normalizedTenantId =
+      tenantId && isValidUuid(tenantId) ? tenantId.trim().toLowerCase() : undefined;
     return this.runSuperAdminScopedTransaction(normalizedAdminId, async (tx) => {
       const adminRes = await tx.query<{
         status: string;
@@ -186,7 +189,7 @@ export class TenantTransactionManager {
       }
 
       return work(tx);
-    });
+    }, normalizedTenantId);
   }
 
   /**
@@ -263,6 +266,7 @@ export class TenantTransactionManager {
   private async runSuperAdminScopedTransaction<T>(
     normalizedActorId: string,
     work: (tx: QueryExecutor) => Promise<T>,
+    normalizedTenantId?: string,
   ): Promise<T> {
     const client = await this.dbPool.connectClient();
     let inTransaction = false;
@@ -275,10 +279,10 @@ export class TenantTransactionManager {
 
       await client.query(
         `SELECT
-           set_config('app.current_tenant_id', '', true),
+           set_config('app.current_tenant_id', $2, true),
            set_config('app.current_user_id', $1, true),
            set_config('app.is_super_admin', 'true', true)`,
-        [normalizedActorId],
+        [normalizedActorId, normalizedTenantId ?? ''],
       );
 
       const safeExecutor = this.createSafeExecutor(client);
