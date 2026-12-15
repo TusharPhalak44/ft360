@@ -62,16 +62,16 @@ export default function TenantAdminConsolePage() {
         platformTestingApi.getUsage(),
       ]);
 
-      if (results[0].status === 'fulfilled') {
-        const data = results[0].value.data as { items?: Record<string, unknown>[] };
-        setMembers(data.items ?? []);
-      }
-      if (results[1].status === 'fulfilled') {
-        const data = results[1].value.data as { items?: Record<string, unknown>[] };
-        setInvitations(data.items ?? []);
-      }
-      if (results[2].status === 'fulfilled') setRoles(results[2].value.data);
-      if (results[3].status === 'fulfilled') setPermissions(results[3].value.data);
+      const toArray = (v: unknown): Record<string, unknown>[] =>
+        Array.isArray(v)
+          ? (v as Record<string, unknown>[])
+          : Array.isArray((v as { items?: unknown })?.items)
+            ? ((v as { items: Record<string, unknown>[] }).items)
+            : [];
+      if (results[0].status === 'fulfilled') setMembers(toArray(results[0].value.data));
+      if (results[1].status === 'fulfilled') setInvitations(toArray(results[1].value.data));
+      if (results[2].status === 'fulfilled') setRoles(toArray(results[2].value.data));
+      if (results[3].status === 'fulfilled') setPermissions(toArray(results[3].value.data));
       if (results[4].status === 'fulfilled') setSubscription(results[4].value.data);
       if (results[5].status === 'fulfilled') setEntitlements(results[5].value.data);
       if (results[6].status === 'fulfilled') setSeats(results[6].value.data);
