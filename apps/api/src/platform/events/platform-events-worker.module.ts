@@ -13,6 +13,7 @@ import {
 } from './outbox-relay.worker';
 import { PlatformEventsModule } from './platform-events.module';
 import { ScheduledInvitationExpiryService } from './scheduled-invitation-expiry.service';
+import { ScheduledSubscriptionLifecycleService } from './scheduled-subscription-lifecycle.service';
 import { WorkerOutboxRepository } from './worker-outbox.repository';
 import { WorkerTransactionHelper } from './worker-transaction.helper';
 
@@ -31,6 +32,7 @@ import { WorkerTransactionHelper } from './worker-transaction.helper';
     IdempotencyRepository,
     EventDispatcher,
     ScheduledInvitationExpiryService,
+    ScheduledSubscriptionLifecycleService,
     OutboxRelayWorkerService,
     ScheduledMaintenanceProcessor,
   ],
@@ -41,6 +43,7 @@ import { WorkerTransactionHelper } from './worker-transaction.helper';
     IdempotencyRepository,
     EventDispatcher,
     ScheduledInvitationExpiryService,
+    ScheduledSubscriptionLifecycleService,
     OutboxRelayWorkerService,
   ],
 })

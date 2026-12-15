@@ -8,6 +8,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -32,6 +33,7 @@ import { isValidUuid } from '../../common/uuid.util';
 import { APP_CONFIG, type AppEnvConfig } from '../../config/env.config';
 import type { QueryExecutor } from '../../database/database.types';
 import { TenantTransactionManager } from '../../database/tenant-transaction.manager';
+import { UsageMeteringService } from '../../platform/entitlements/usage-metering.service';
 import { AuthMailOutboxService } from '../auth/auth-mail-outbox.service';
 import { PasswordHashService } from '../auth/password-hash.service';
 import { RedisSessionCacheService } from '../auth/session-cache.service';
@@ -67,6 +69,7 @@ export class TenantInvitationsService {
     private readonly passwordHashService: PasswordHashService,
     private readonly sessionCache: RedisSessionCacheService,
     @Inject(APP_CONFIG) private readonly config: AppEnvConfig,
+    @Optional() private readonly usageMeteringService?: UsageMeteringService,
   ) {}
 
   async listTenantInvitations(
@@ -144,6 +147,9 @@ export class TenantInvitationsService {
     outboxId: string;
     rawToken: string;
   }> {
+    if (this.usageMeteringService) {
+      await this.usageMeteringService.assertSeatAvailableInTx(tx, ctx.tenantId, 1);
+    }
     const secret = this.tokenService.generateOpaqueSecret();
     const normalizedEmail = dto.email.trim().toLowerCase();
     const sealedToken = this.mailOutbox.sealInvitationToken(secret.rawToken, normalizedEmail);

@@ -26,6 +26,9 @@ export const DOMAIN_EVENT_TYPES = {
   PLATFORM_SUBSCRIPTION_SUSPENDED_V1: 'platform.subscription.suspended.v1',
   PLATFORM_SUBSCRIPTION_REACTIVATED_V1: 'platform.subscription.reactivated.v1',
   PLATFORM_SUBSCRIPTION_EXPIRED_V1: 'platform.subscription.expired.v1',
+  PLATFORM_ENTITLEMENT_OVERRIDE_CREATED_V1: 'platform.entitlement.override_created.v1',
+  PLATFORM_ENTITLEMENT_OVERRIDE_REVOKED_V1: 'platform.entitlement.override_revoked.v1',
+  PLATFORM_USAGE_THRESHOLD_CROSSED_V1: 'platform.usage.threshold_crossed.v1',
 } as const;
 
 export type KnownDomainEventType =
@@ -115,6 +118,9 @@ export interface DomainEventPayloadMap {
   [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_SUSPENDED_V1]: PlatformSubscriptionLifecyclePayload;
   [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_REACTIVATED_V1]: PlatformSubscriptionLifecyclePayload;
   [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_EXPIRED_V1]: PlatformSubscriptionLifecyclePayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_ENTITLEMENT_OVERRIDE_CREATED_V1]: Record<string, unknown>;
+  [DOMAIN_EVENT_TYPES.PLATFORM_ENTITLEMENT_OVERRIDE_REVOKED_V1]: Record<string, unknown>;
+  [DOMAIN_EVENT_TYPES.PLATFORM_USAGE_THRESHOLD_CROSSED_V1]: Record<string, unknown>;
 }
 
 export type TypedDomainEventEnvelope<TEventType extends KnownDomainEventType> =
@@ -346,6 +352,43 @@ export const EVENT_CONTRACT_REGISTRY: Record<
     DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_EXPIRED_V1,
     'Emitted when a subscription or trial expires.',
   ),
+  [DOMAIN_EVENT_TYPES.PLATFORM_ENTITLEMENT_OVERRIDE_CREATED_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.PLATFORM_ENTITLEMENT_OVERRIDE_CREATED_V1,
+    eventVersion: 1,
+    producerModule: 'platform-entitlements',
+    aggregateType: 'entitlement_override',
+    description: 'Emitted when an administrative entitlement override is created.',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      validateRequiredUuid(payload, 'overrideId', errors);
+      validateRequiredString(payload, 'targetKey', errors);
+      return errors;
+    },
+  },
+  [DOMAIN_EVENT_TYPES.PLATFORM_ENTITLEMENT_OVERRIDE_REVOKED_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.PLATFORM_ENTITLEMENT_OVERRIDE_REVOKED_V1,
+    eventVersion: 1,
+    producerModule: 'platform-entitlements',
+    aggregateType: 'entitlement_override',
+    description: 'Emitted when an administrative entitlement override is revoked.',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      validateRequiredUuid(payload, 'overrideId', errors);
+      return errors;
+    },
+  },
+  [DOMAIN_EVENT_TYPES.PLATFORM_USAGE_THRESHOLD_CROSSED_V1]: {
+    eventType: DOMAIN_EVENT_TYPES.PLATFORM_USAGE_THRESHOLD_CROSSED_V1,
+    eventVersion: 1,
+    producerModule: 'platform-entitlements',
+    aggregateType: 'usage_meter',
+    description: 'Emitted when tenant usage crosses a configured threshold.',
+    validatePayload: (payload) => {
+      const errors: string[] = [];
+      validateRequiredString(payload, 'meterKey', errors);
+      return errors;
+    },
+  },
 };
 
 export function isKnownDomainEventType(eventType: string): eventType is KnownDomainEventType {
