@@ -155,7 +155,12 @@ export class UsageMeteringService {
       this.evaluator.getEffectiveEntitlements(tx, tenantId),
     ]);
     const usedSeats = countRes.rows[0]?.cnt ?? 0;
-    const seatLimit = snap.quotas['workspace.seats']?.limit ?? null;
+    const quotaSeatLimit = snap.quotas['workspace.seats']?.limit ?? null;
+    const moduleSeatLimits = Object.values(snap.modules ?? {})
+      .map((m) => m.seatLimit)
+      .filter((v): v is number => typeof v === 'number');
+    const seatLimit =
+      quotaSeatLimit ?? (moduleSeatLimits.length > 0 ? Math.min(...moduleSeatLimits) : null);
     return {
       tenantId,
       usedSeats,

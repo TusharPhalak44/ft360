@@ -84,7 +84,7 @@ export class EntitlementOverrideService {
     const out = await this.runPlatformAdmin<{
       override: OverrideSummaryRecord;
       entitlementVersion: number;
-    }>(ctx.actorUserId, async (tx) => {
+    }>(ctx.actorUserId, ctx.tenantId, async (tx) => {
         const { result: created, snapshot } = await this.evaluator.executeEntitlementMutation(
           tx,
           ctx.tenantId,
@@ -165,7 +165,7 @@ export class EntitlementOverrideService {
     const out = await this.runPlatformAdmin<{
       revoked: boolean;
       entitlementVersion: number;
-    }>(ctx.actorUserId, async (tx) => {
+    }>(ctx.actorUserId, ctx.tenantId, async (tx) => {
         const { snapshot } = await this.evaluator.executeEntitlementMutation(
           tx,
           ctx.tenantId,
@@ -211,10 +211,15 @@ export class EntitlementOverrideService {
 
   private async runPlatformAdmin<T>(
     actorUserId: string,
+    tenantId: string,
     fn: Parameters<TenantTransactionManager['withPlatformAdminTransaction']>[1],
   ): Promise<T> {
     try {
-      return await this.txManager.withPlatformAdminTransaction<T>(actorUserId, fn as never);
+      return await this.txManager.withPlatformAdminTransaction<T>(
+        actorUserId,
+        fn as never,
+        tenantId,
+      );
     } catch (err) {
       if (err instanceof UnauthorizedTenantMembershipError) {
         throw new ForbiddenException({
