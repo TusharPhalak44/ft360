@@ -426,4 +426,106 @@ describe('Platform P3-02A — Catalog APIs, Effective Entitlements & Guards (Int
       .expect(403);
     expect(expiredRes.body.error?.code ?? expiredRes.body.code).toBe('SUBSCRIPTION_EXPIRED_OR_INACTIVE');
   });
+
+  it('excludes inactive features and inactive modules from catalog reads, plan details, and workspace entitlements', async () => {
+    const suffix = randomUUID().slice(0, 8);
+    let retiredModId = '';
+    let retiredModFeatId = '';
+    let inactiveFeatId = '';
+    let consistencyPlanId = '';
+
+    try {
+      const mRes = await migratorPool.query<{ id: string }>(
+        `INSERT INTO public.module_catalog (module_key, display_name, description, lifecycle_status, is_core, sort_order)
+         VALUES ($1, 'Retired Mod', 'Retired', 'RETIRED', FALSE, 999) RETURNING id`,
+        [`retired_${suffix}`],
+      );
+      retiredModId = mRes.rows[0].id;
+
+      const rfRes = await migratorPool.query<{ id: string }>(
+        `INSERT INTO public.feature_catalog (module_id, feature_key, display_name, description, value_type, is_active)
+         VALUES ($1, $2, 'Retired Mod Feature', 'Under retired module', 'BOOLEAN', TRUE) RETURNING id`,
+        [retiredModId, `retired_${suffix}.active_flag`],
+      );
+      retiredModFeatId = rfRes.rows[0].id;
+
+      const ifRes = await migratorPool.query<{ id: string }>(
+        `INSERT INTO public.feature_catalog (module_id, feature_key, display_name, description, value_type, is_active)
+         VALUES ($1, $2, 'Inactive HRMS Feature', 'Inactive', 'BOOLEAN', FALSE) RETURNING id`,
+        [hrmsModuleId, `hrms.inactive_${suffix}`],
+      );
+      inactiveFeatId = ifRes.rows[0].id;
+
+      const pRes = await migratorPool.query<{ id: string }>(
+        `INSERT INTO public.plans (plan_code, version, name, description, plan_kind, default_seat_limit, tenant_id, is_active)
+         VALUES ($1, 1, 'Consistency Plan', 'Test', 'BUNDLE', 10, NULL, TRUE) RETURNING id`,
+        [`consistency-plan-${suffix}`],
+      );
+      consistencyPlanId = pRes.rows[0].id;
+
+      await migratorPool.query(
+        `INSERT INTO public.plan_modules (plan_id, module_id, seat_limit) VALUES ($1, $2, 10), ($1, $3, 10)`,
+        [consistencyPlanId, hrmsModuleId, retiredModId],
+      );
+      await migratorPool.query(
+        `INSERT INTO public.plan_features (plan_id, feature_id, enabled) VALUES ($1, $2, TRUE), ($1, $3, TRUE), ($1, $4, TRUE)`,
+        [consistencyPlanId, dirFeatureId, retiredModFeatId, inactiveFeatId],
+      );
+
+      // 1. Pagination remains accurate
+      const pageRes = await request(app.getHttpServer())
+        .get('/api/v1/catalog/modules?limit=1&offset=0')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .expect(200);
+      expect(pageRes.body.data.limit).toBe(1);
+      expect(pageRes.body.data.offset).toBe(0);
+      expect(pageRes.body.data.items).toHaveLength(1);
+      expect(pageRes.body.data.total).toBeGreaterThan(1);
+
+      // 2. Active features under active modules are returned; inactive-module and inactive features are excluded
+      const featRes = await request(app.getHttpServer())
+        .get('/api/v1/catalog/features?limit=100&offset=0')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .expect(200);
+      const featKeys = featRes.body.data.items.map((f: { featureKey: string }) => f.featureKey);
+      expect(featKeys).toContain('hrms.employee_directory');
+      expect(featKeys).not.toContain(`retired_${suffix}.active_flag`);
+      expect(featKeys).not.toContain(`hrms.inactive_${suffix}`);
+
+      // 3. Plan details exclude inactive/retired modules and inactive/retired-module features
+      const planRes = await request(app.getHttpServer())
+        .get(`/api/v1/catalog/plans/${consistencyPlanId}`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .expect(200);
+      const planModKeys = planRes.body.data.modules.map((m: { moduleKey: string }) => m.moduleKey);
+      const planFeatKeys = planRes.body.data.features.map((f: { featureKey: string }) => f.featureKey);
+      expect(planModKeys).toEqual(['hrms']);
+      expect(planFeatKeys).toEqual(['hrms.employee_directory']);
+
+      // 4. Workspace entitlements response excludes inactive catalog features
+      const wsRes = await request(app.getHttpServer())
+        .get('/api/v1/workspace/entitlements')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .expect(200);
+      const wsFeatKeys = Object.keys(wsRes.body.data.features);
+      expect(wsFeatKeys).toContain('hrms.employee_directory');
+      expect(wsFeatKeys).not.toContain(`retired_${suffix}.active_flag`);
+      expect(wsFeatKeys).not.toContain(`hrms.inactive_${suffix}`);
+    } finally {
+      if (consistencyPlanId) {
+        await migratorPool.query(`DELETE FROM public.plan_features WHERE plan_id = $1`, [consistencyPlanId]);
+        await migratorPool.query(`DELETE FROM public.plan_modules WHERE plan_id = $1`, [consistencyPlanId]);
+        await migratorPool.query(`DELETE FROM public.plans WHERE id = $1`, [consistencyPlanId]);
+      }
+      if (retiredModFeatId || inactiveFeatId) {
+        await migratorPool.query(
+          `DELETE FROM public.feature_catalog WHERE id = ANY($1::uuid[])`,
+          [[retiredModFeatId, inactiveFeatId].filter(Boolean)],
+        );
+      }
+      if (retiredModId) {
+        await migratorPool.query(`DELETE FROM public.module_catalog WHERE id = $1`, [retiredModId]);
+      }
+    }
+  });
 });

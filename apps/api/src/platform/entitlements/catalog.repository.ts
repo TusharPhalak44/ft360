@@ -145,11 +145,14 @@ export class CatalogRepository {
     tx?: QueryExecutor,
   ): Promise<FeatureCatalogItem[]> {
     const res = await this.exec(tx).query<FeatureRow>(
-      `SELECT id, module_id, feature_key, display_name, description, value_type, default_limit, is_active
-         FROM public.feature_catalog
-        WHERE module_id = $1
-          AND is_active = TRUE
-        ORDER BY feature_key ASC`,
+      `SELECT fc.id, fc.module_id, fc.feature_key, fc.display_name, fc.description,
+              fc.value_type, fc.default_limit, fc.is_active
+         FROM public.feature_catalog fc
+         JOIN public.module_catalog mc ON mc.id = fc.module_id
+        WHERE fc.module_id = $1
+          AND fc.is_active = TRUE
+          AND mc.lifecycle_status = 'ACTIVE'
+        ORDER BY fc.feature_key ASC`,
       [moduleId],
     );
     return res.rows.map((r) => this.mapFeatureRow(r));
@@ -157,10 +160,13 @@ export class CatalogRepository {
 
   async listActiveFeatures(tx?: QueryExecutor): Promise<FeatureCatalogItem[]> {
     const res = await this.exec(tx).query<FeatureRow>(
-      `SELECT id, module_id, feature_key, display_name, description, value_type, default_limit, is_active
-         FROM public.feature_catalog
-        WHERE is_active = TRUE
-        ORDER BY feature_key ASC`,
+      `SELECT fc.id, fc.module_id, fc.feature_key, fc.display_name, fc.description,
+              fc.value_type, fc.default_limit, fc.is_active
+         FROM public.feature_catalog fc
+         JOIN public.module_catalog mc ON mc.id = fc.module_id
+        WHERE fc.is_active = TRUE
+          AND mc.lifecycle_status = 'ACTIVE'
+        ORDER BY fc.feature_key ASC`,
     );
     return res.rows.map((r) => this.mapFeatureRow(r));
   }
@@ -382,7 +388,9 @@ export class CatalogRepository {
       `SELECT pm.module_id, mc.module_key, pm.seat_limit
          FROM public.plan_modules pm
          JOIN public.module_catalog mc ON mc.id = pm.module_id
-        WHERE pm.plan_id = $1`,
+        WHERE pm.plan_id = $1
+          AND mc.lifecycle_status = 'ACTIVE'
+        ORDER BY mc.sort_order ASC, mc.module_key ASC`,
       [planId],
     );
     return res.rows.map((r) => ({
@@ -402,7 +410,11 @@ export class CatalogRepository {
       `SELECT pf.feature_id, fc.feature_key, pf.enabled, pf.limit_value
          FROM public.plan_features pf
          JOIN public.feature_catalog fc ON fc.id = pf.feature_id
-        WHERE pf.plan_id = $1`,
+         JOIN public.module_catalog mc ON mc.id = fc.module_id
+        WHERE pf.plan_id = $1
+          AND fc.is_active = TRUE
+          AND mc.lifecycle_status = 'ACTIVE'
+        ORDER BY fc.feature_key ASC`,
       [planId],
     );
     return res.rows.map((r) => ({
