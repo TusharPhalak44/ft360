@@ -119,6 +119,7 @@ export function EnterpriseShell({
             {onLogout && (
               <button
                 type="button"
+                data-testid="logout-btn"
                 onClick={onLogout}
                 className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
               >
