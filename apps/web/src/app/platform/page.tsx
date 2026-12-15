@@ -65,13 +65,19 @@ export default function PlatformSuperAdminPage() {
         platformTestingApi.listModules(),
         platformTestingApi.listFeatures(),
       ]);
+      const toArray = (v: unknown): Record<string, unknown>[] =>
+        Array.isArray(v)
+          ? (v as Record<string, unknown>[])
+          : Array.isArray((v as { items?: unknown })?.items)
+            ? ((v as { items: Record<string, unknown>[] }).items)
+            : [];
       setSummary(sumRes.data);
-      setTenants(tenRes.data);
-      setUsers(usrRes.data);
-      setSubs(subRes.data);
-      setPlans(planRes.data);
-      setModules(modRes.data);
-      setFeatures(featRes.data);
+      setTenants(toArray(tenRes.data));
+      setUsers(toArray(usrRes.data));
+      setSubs(toArray(subRes.data));
+      setPlans(toArray(planRes.data));
+      setModules(toArray(modRes.data));
+      setFeatures(toArray(featRes.data));
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 401) {
         router.replace('/login');
