@@ -42,7 +42,9 @@ export default function TenantBusinessWorkspacePage() {
           router.replace('/platform');
           return;
         }
-        router.replace('/select-organization');
+        setOrgId('');
+        setEntitledModules([]);
+        setLoading(false);
         return;
       }
       setOrgId(meRes.data.activeOrganization.tenantId);
@@ -100,7 +102,18 @@ export default function TenantBusinessWorkspacePage() {
         </div>
       )}
 
-      {!loading && activeKey === 'home' && (
+      {!loading && !orgId && (
+        <div
+          data-testid="unscoped-workspace-notice"
+          className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900"
+        >
+          <p>
+            Signed in as <strong data-testid="workspace-user-email">{userEmail}</strong> with no active organization selected.
+          </p>
+        </div>
+      )}
+
+      {!loading && orgId && activeKey === 'home' && (
         <div className="space-y-4">
           <div className="rounded-xl border border-slate-200 bg-white p-5">
             <h2 className="text-base font-semibold text-slate-900">Subscribed Modules</h2>
