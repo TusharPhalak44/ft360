@@ -52,7 +52,7 @@ export default function PlatformSuperAdminPage() {
       const meRes = await authApi.getMe();
       setUserEmail(meRes.data.user.email);
       if (!meRes.data.user.isPlatformSuperAdmin) {
-        setError('Platform Super Admin privileges are required to access this console.');
+        setError('PLATFORM_SUPER_ADMIN_REQUIRED: Platform Super Admin privileges are required to access this console.');
         setLoading(false);
         return;
       }
@@ -151,7 +151,11 @@ export default function PlatformSuperAdminPage() {
     >
       {loading && <p className="text-sm text-slate-500">Loading platform data...</p>}
       {error && (
-        <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+        <div
+          role="alert"
+          data-testid="platform-denied-banner"
+          className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900"
+        >
           {error}
         </div>
       )}
