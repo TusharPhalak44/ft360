@@ -1,9 +1,10 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   DOMAIN_EVENT_TYPES,
   type OverrideKind,
   type VerifiedTenantContext,
 } from '@ft360/shared-types';
+import { UnauthorizedTenantMembershipError } from '../../database/database.types';
 import { TenantTransactionManager } from '../../database/tenant-transaction.manager';
 import { PlatformDomainEventPublisher } from '../events/domain-event-publisher.service';
 import { EntitlementEvaluationService } from './entitlement-evaluator.service';
@@ -80,9 +81,10 @@ export class EntitlementOverrideService {
       expiresAt?: string | null;
     },
   ): Promise<{ override: OverrideSummaryRecord; entitlementVersion: number }> {
-    const out = await this.txManager.withPlatformAdminTransaction(
-      ctx.actorUserId,
-      async (tx) => {
+    const out = await this.runPlatformAdmin<{
+      override: OverrideSummaryRecord;
+      entitlementVersion: number;
+    }>(ctx.actorUserId, async (tx) => {
         const { result: created, snapshot } = await this.evaluator.executeEntitlementMutation(
           tx,
           ctx.tenantId,
@@ -160,9 +162,10 @@ export class EntitlementOverrideService {
     ctx: VerifiedTenantContext,
     overrideId: string,
   ): Promise<{ revoked: boolean; entitlementVersion: number }> {
-    const out = await this.txManager.withPlatformAdminTransaction(
-      ctx.actorUserId,
-      async (tx) => {
+    const out = await this.runPlatformAdmin<{
+      revoked: boolean;
+      entitlementVersion: number;
+    }>(ctx.actorUserId, async (tx) => {
         const { snapshot } = await this.evaluator.executeEntitlementMutation(
           tx,
           ctx.tenantId,
@@ -204,5 +207,22 @@ export class EntitlementOverrideService {
 
     await this.evaluator.invalidateCache(ctx.tenantId);
     return out;
+  }
+
+  private async runPlatformAdmin<T>(
+    actorUserId: string,
+    fn: Parameters<TenantTransactionManager['withPlatformAdminTransaction']>[1],
+  ): Promise<T> {
+    try {
+      return await this.txManager.withPlatformAdminTransaction<T>(actorUserId, fn as never);
+    } catch (err) {
+      if (err instanceof UnauthorizedTenantMembershipError) {
+        throw new ForbiddenException({
+          code: 'NOT_PLATFORM_SUPER_ADMIN',
+          message: 'Platform Super Admin privileges are required for entitlement overrides.',
+        });
+      }
+      throw err;
+    }
   }
 }
