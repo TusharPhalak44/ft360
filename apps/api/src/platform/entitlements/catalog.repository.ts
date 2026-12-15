@@ -98,7 +98,180 @@ export class CatalogRepository {
         WHERE lifecycle_status = 'ACTIVE'
         ORDER BY sort_order ASC, module_key ASC`,
     );
-    return res.rows.map((r) => ({
+    return res.rows.map((r) => this.mapModuleRow(r));
+  }
+
+  async listActiveModulesPaginated(
+    limit: number,
+    offset: number,
+    tx?: QueryExecutor,
+  ): Promise<{ items: ModuleCatalogItem[]; total: number }> {
+    const [countRes, rowsRes] = await Promise.all([
+      this.exec(tx).query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total FROM public.module_catalog WHERE lifecycle_status = 'ACTIVE'`,
+      ),
+      this.exec(tx).query<ModuleRow>(
+        `SELECT id, module_key, display_name, description, lifecycle_status, is_core, sort_order
+           FROM public.module_catalog
+          WHERE lifecycle_status = 'ACTIVE'
+          ORDER BY sort_order ASC, module_key ASC
+          LIMIT $1 OFFSET $2`,
+        [limit, offset],
+      ),
+    ]);
+    return {
+      items: rowsRes.rows.map((r) => this.mapModuleRow(r)),
+      total: Number(countRes.rows[0]?.total ?? '0'),
+    };
+  }
+
+  async getActiveModuleByKey(
+    moduleKey: string,
+    tx?: QueryExecutor,
+  ): Promise<ModuleCatalogItem | null> {
+    const res = await this.exec(tx).query<ModuleRow>(
+      `SELECT id, module_key, display_name, description, lifecycle_status, is_core, sort_order
+         FROM public.module_catalog
+        WHERE module_key = $1
+          AND lifecycle_status = 'ACTIVE'`,
+      [moduleKey],
+    );
+    const r = res.rows[0];
+    return r ? this.mapModuleRow(r) : null;
+  }
+
+  async listActiveFeaturesByModuleId(
+    moduleId: string,
+    tx?: QueryExecutor,
+  ): Promise<FeatureCatalogItem[]> {
+    const res = await this.exec(tx).query<FeatureRow>(
+      `SELECT fc.id, fc.module_id, fc.feature_key, fc.display_name, fc.description,
+              fc.value_type, fc.default_limit, fc.is_active
+         FROM public.feature_catalog fc
+         JOIN public.module_catalog mc ON mc.id = fc.module_id
+        WHERE fc.module_id = $1
+          AND fc.is_active = TRUE
+          AND mc.lifecycle_status = 'ACTIVE'
+        ORDER BY fc.feature_key ASC`,
+      [moduleId],
+    );
+    return res.rows.map((r) => this.mapFeatureRow(r));
+  }
+
+  async listActiveFeatures(tx?: QueryExecutor): Promise<FeatureCatalogItem[]> {
+    const res = await this.exec(tx).query<FeatureRow>(
+      `SELECT fc.id, fc.module_id, fc.feature_key, fc.display_name, fc.description,
+              fc.value_type, fc.default_limit, fc.is_active
+         FROM public.feature_catalog fc
+         JOIN public.module_catalog mc ON mc.id = fc.module_id
+        WHERE fc.is_active = TRUE
+          AND mc.lifecycle_status = 'ACTIVE'
+        ORDER BY fc.feature_key ASC`,
+    );
+    return res.rows.map((r) => this.mapFeatureRow(r));
+  }
+
+  async listActiveFeaturesPaginated(
+    limit: number,
+    offset: number,
+    moduleKey?: string,
+    tx?: QueryExecutor,
+  ): Promise<{ items: FeatureCatalogItem[]; total: number }> {
+    const params: unknown[] = moduleKey ? [moduleKey] : [];
+    const whereClause = moduleKey
+      ? `WHERE fc.is_active = TRUE AND mc.lifecycle_status = 'ACTIVE' AND mc.module_key = $1`
+      : `WHERE fc.is_active = TRUE AND mc.lifecycle_status = 'ACTIVE'`;
+    const countSql = `SELECT COUNT(*)::text AS total
+       FROM public.feature_catalog fc
+       JOIN public.module_catalog mc ON mc.id = fc.module_id
+      ${whereClause}`;
+    const limitIdx = params.length + 1;
+    const offsetIdx = params.length + 2;
+    const dataSql = `SELECT fc.id, fc.module_id, fc.feature_key, fc.display_name, fc.description,
+              fc.value_type, fc.default_limit, fc.is_active
+         FROM public.feature_catalog fc
+         JOIN public.module_catalog mc ON mc.id = fc.module_id
+        ${whereClause}
+        ORDER BY fc.feature_key ASC
+        LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
+    const [countRes, rowsRes] = await Promise.all([
+      this.exec(tx).query<{ total: string }>(countSql, params),
+      this.exec(tx).query<FeatureRow>(dataSql, [...params, limit, offset]),
+    ]);
+    return {
+      items: rowsRes.rows.map((r) => this.mapFeatureRow(r)),
+      total: Number(countRes.rows[0]?.total ?? '0'),
+    };
+  }
+
+  async getActiveFeatureWithModuleKey(
+    featureKey: string,
+    tx?: QueryExecutor,
+  ): Promise<{ feature: FeatureCatalogItem; moduleKey: string } | null> {
+    const res = await this.exec(tx).query<FeatureRow & { module_key: string }>(
+      `SELECT fc.id, fc.module_id, fc.feature_key, fc.display_name, fc.description,
+              fc.value_type, fc.default_limit, fc.is_active, mc.module_key
+         FROM public.feature_catalog fc
+         JOIN public.module_catalog mc ON mc.id = fc.module_id
+        WHERE fc.feature_key = $1
+          AND fc.is_active = TRUE
+          AND mc.lifecycle_status = 'ACTIVE'`,
+      [featureKey],
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      feature: this.mapFeatureRow(r),
+      moduleKey: r.module_key,
+    };
+  }
+
+  async listActiveCatalogPlansPaginated(
+    limit: number,
+    offset: number,
+    tx?: QueryExecutor,
+  ): Promise<{ items: PlanDefinition[]; total: number }> {
+    const [countRes, rowsRes] = await Promise.all([
+      this.exec(tx).query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total FROM public.plans WHERE is_active = TRUE AND tenant_id IS NULL`,
+      ),
+      this.exec(tx).query<PlanRow>(
+        `SELECT id, plan_code, version, name, description, plan_kind, billing_interval,
+                price_cents, currency, trial_scope, trial_days, grace_days, seat_scope,
+                default_seat_limit, is_all_access, tenant_id, is_active
+           FROM public.plans
+          WHERE is_active = TRUE AND tenant_id IS NULL
+          ORDER BY plan_code ASC, version DESC
+          LIMIT $1 OFFSET $2`,
+        [limit, offset],
+      ),
+    ]);
+    return {
+      items: rowsRes.rows.map((r) => this.mapPlanRow(r)),
+      total: Number(countRes.rows[0]?.total ?? '0'),
+    };
+  }
+
+  async getActiveCatalogPlanById(
+    planId: string,
+    tx?: QueryExecutor,
+  ): Promise<PlanDefinition | null> {
+    const res = await this.exec(tx).query<PlanRow>(
+      `SELECT id, plan_code, version, name, description, plan_kind, billing_interval,
+              price_cents, currency, trial_scope, trial_days, grace_days, seat_scope,
+              default_seat_limit, is_all_access, tenant_id, is_active
+         FROM public.plans
+        WHERE id = $1
+          AND is_active = TRUE
+          AND tenant_id IS NULL`,
+      [planId],
+    );
+    const r = res.rows[0];
+    return r ? this.mapPlanRow(r) : null;
+  }
+
+  private mapModuleRow(r: ModuleRow): ModuleCatalogItem {
+    return {
       id: r.id,
       moduleKey: r.module_key,
       displayName: r.display_name,
@@ -106,17 +279,11 @@ export class CatalogRepository {
       lifecycleStatus: r.lifecycle_status,
       isCore: r.is_core,
       sortOrder: r.sort_order,
-    }));
+    };
   }
 
-  async listActiveFeatures(tx?: QueryExecutor): Promise<FeatureCatalogItem[]> {
-    const res = await this.exec(tx).query<FeatureRow>(
-      `SELECT id, module_id, feature_key, display_name, description, value_type, default_limit, is_active
-         FROM public.feature_catalog
-        WHERE is_active = TRUE
-        ORDER BY feature_key ASC`,
-    );
-    return res.rows.map((r) => ({
+  private mapFeatureRow(r: FeatureRow): FeatureCatalogItem {
+    return {
       id: r.id,
       moduleId: r.module_id,
       featureKey: r.feature_key,
@@ -125,7 +292,29 @@ export class CatalogRepository {
       valueType: r.value_type,
       defaultLimit: r.default_limit === null ? null : Number(r.default_limit),
       isActive: r.is_active,
-    }));
+    };
+  }
+
+  private mapPlanRow(r: PlanRow): PlanDefinition {
+    return {
+      id: r.id,
+      planCode: r.plan_code,
+      version: r.version,
+      name: r.name,
+      description: r.description,
+      planKind: r.plan_kind,
+      billingInterval: r.billing_interval,
+      priceCents: Number(r.price_cents),
+      currency: r.currency,
+      trialScope: r.trial_scope,
+      trialDays: r.trial_days,
+      graceDays: r.grace_days,
+      seatScope: r.seat_scope,
+      defaultSeatLimit: r.default_seat_limit,
+      isAllAccess: r.is_all_access,
+      tenantId: r.tenant_id,
+      isActive: r.is_active,
+    };
   }
 
   async listActivePlans(tx?: QueryExecutor): Promise<PlanDefinition[]> {
@@ -199,7 +388,9 @@ export class CatalogRepository {
       `SELECT pm.module_id, mc.module_key, pm.seat_limit
          FROM public.plan_modules pm
          JOIN public.module_catalog mc ON mc.id = pm.module_id
-        WHERE pm.plan_id = $1`,
+        WHERE pm.plan_id = $1
+          AND mc.lifecycle_status = 'ACTIVE'
+        ORDER BY mc.sort_order ASC, mc.module_key ASC`,
       [planId],
     );
     return res.rows.map((r) => ({
@@ -219,7 +410,11 @@ export class CatalogRepository {
       `SELECT pf.feature_id, fc.feature_key, pf.enabled, pf.limit_value
          FROM public.plan_features pf
          JOIN public.feature_catalog fc ON fc.id = pf.feature_id
-        WHERE pf.plan_id = $1`,
+         JOIN public.module_catalog mc ON mc.id = fc.module_id
+        WHERE pf.plan_id = $1
+          AND fc.is_active = TRUE
+          AND mc.lifecycle_status = 'ACTIVE'
+        ORDER BY fc.feature_key ASC`,
       [planId],
     );
     return res.rows.map((r) => ({
