@@ -62,12 +62,16 @@ export default function TenantAdminConsolePage() {
         platformTestingApi.getUsage(),
       ]);
 
-      const toArray = (v: unknown): Record<string, unknown>[] =>
-        Array.isArray(v)
-          ? (v as Record<string, unknown>[])
-          : Array.isArray((v as { items?: unknown })?.items)
-            ? ((v as { items: Record<string, unknown>[] }).items)
-            : [];
+      const toArray = (v: unknown): Record<string, unknown>[] => {
+        if (Array.isArray(v)) return v as Record<string, unknown>[];
+        if (v && typeof v === 'object') {
+          const obj = v as Record<string, unknown>;
+          for (const k of ['items', 'roles', 'permissions', 'memberships', 'invitations']) {
+            if (Array.isArray(obj[k])) return obj[k] as Record<string, unknown>[];
+          }
+        }
+        return [];
+      };
       if (results[0].status === 'fulfilled') setMembers(toArray(results[0].value.data));
       if (results[1].status === 'fulfilled') setInvitations(toArray(results[1].value.data));
       if (results[2].status === 'fulfilled') setRoles(toArray(results[2].value.data));
