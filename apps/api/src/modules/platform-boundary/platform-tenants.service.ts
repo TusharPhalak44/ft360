@@ -37,7 +37,7 @@ export class PlatformTenantsService {
           `SELECT
              COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS active,
              COUNT(*) FILTER (WHERE status = 'TRIALING')::int AS trialing
-           FROM public.tenant_subscriptions`,
+           FROM public.subscriptions`,
         ),
         tx.query<{ module_key: string; count: number }>(
           `SELECT mc.module_key, COUNT(DISTINCT si.subscription_id)::int AS count
@@ -74,7 +74,7 @@ export class PlatformTenantsService {
         `SELECT t.id, t.display_name AS "displayName", t.legal_name AS "legalName",
                 t.slug, t.status, t.created_at AS "createdAt",
                 (SELECT COUNT(*)::int FROM public.tenant_memberships tm WHERE tm.tenant_id = t.id AND tm.status = 'ACTIVE') AS "memberCount",
-                (SELECT ts.status FROM public.tenant_subscriptions ts WHERE ts.tenant_id = t.id ORDER BY ts.created_at DESC LIMIT 1) AS "subscriptionStatus"
+                (SELECT ts.status FROM public.subscriptions ts WHERE ts.tenant_id = t.id ORDER BY ts.created_at DESC LIMIT 1) AS "subscriptionStatus"
            FROM public.tenants t
            ${where}
           ORDER BY t.created_at DESC
@@ -166,7 +166,7 @@ export class PlatformTenantsService {
           const trialDays = input.trialDays ?? 0;
           const status = trialDays > 0 ? 'TRIALING' : 'ACTIVE';
           const subRes = await tx.query<{ id: string }>(
-            `INSERT INTO public.tenant_subscriptions
+            `INSERT INTO public.subscriptions
                (tenant_id, plan_id, status, current_period_start, current_period_end, trial_ends_at)
              VALUES ($1, $2, $3, NOW(), NOW() + INTERVAL '30 days',
                CASE WHEN $4 > 0 THEN NOW() + ($4 || ' days')::interval ELSE NULL END)
@@ -222,7 +222,7 @@ export class PlatformTenantsService {
         `SELECT ts.id, ts.tenant_id AS "tenantId", t.display_name AS "tenantName", t.slug AS "tenantSlug",
                 p.plan_code AS "planCode", p.name AS "planName", ts.status,
                 ts.current_period_end AS "currentPeriodEnd", ts.trial_ends_at AS "trialEndsAt"
-           FROM public.tenant_subscriptions ts
+           FROM public.subscriptions ts
            JOIN public.tenants t ON t.id = ts.tenant_id
            LEFT JOIN public.plans p ON p.id = ts.plan_id
           ORDER BY ts.created_at DESC
