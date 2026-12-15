@@ -96,8 +96,8 @@ export default function TenantAdminConsolePage() {
     setError(null);
     setNotice(null);
     try {
-      const defaultRoleId = roles[0]?.id ? [String(roles[0].id)] : [];
-      await platformTestingApi.createInvitation({ email: inviteEmail, roleIds: defaultRoleId });
+      const targetRoleId = roles[0]?.id ? String(roles[0].id) : '';
+      await platformTestingApi.createInvitation({ email: inviteEmail, targetRoleId });
       setNotice(`Invitation sent to ${inviteEmail}.`);
       setInviteEmail('');
       await loadData();
