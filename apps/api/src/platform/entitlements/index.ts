@@ -6,4 +6,6 @@ export * from './entitlement-evaluator.service';
 export * from './feature-entitlement.guard';
 export * from './module-entitlement.guard';
 export * from './platform-entitlements.module';
+export * from './subscription-lifecycle.domain';
+export * from './subscription-lifecycle.service';
 export * from './subscription.repository';

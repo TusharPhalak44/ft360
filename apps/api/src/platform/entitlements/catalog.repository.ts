@@ -140,6 +140,65 @@ export class CatalogRepository {
     return r ? this.mapModuleRow(r) : null;
   }
 
+  async getActiveModulesByKeys(
+    moduleKeys: readonly string[],
+    tx?: QueryExecutor,
+  ): Promise<ModuleCatalogItem[]> {
+    if (moduleKeys.length === 0) return [];
+    const res = await this.exec(tx).query<ModuleRow>(
+      `SELECT id, module_key, display_name, description, lifecycle_status, is_core, sort_order
+         FROM public.module_catalog
+        WHERE module_key = ANY($1::text[])
+          AND lifecycle_status = 'ACTIVE'`,
+      [[...moduleKeys]],
+    );
+    return res.rows.map((r) => this.mapModuleRow(r));
+  }
+
+  async getActiveAddonsByCodes(
+    addonCodes: readonly string[],
+    tx?: QueryExecutor,
+  ): Promise<AddonCatalogItem[]> {
+    if (addonCodes.length === 0) return [];
+    const res = await this.exec(tx).query<{
+      id: string;
+      addon_code: string;
+      display_name: string;
+      module_id: string | null;
+      feature_id: string | null;
+      feature_key: string | null;
+      addon_kind: AddonKind;
+      meter_key: string | null;
+      grant_quantity: string | number | null;
+      price_cents: string | number;
+      currency: string;
+      is_active: boolean;
+    }>(
+      `SELECT a.id, a.addon_code, a.display_name, a.module_id, a.feature_id,
+              fc.feature_key, a.addon_kind, a.meter_key, a.grant_quantity,
+              a.price_cents, a.currency, a.is_active
+         FROM public.addons a
+         LEFT JOIN public.feature_catalog fc ON fc.id = a.feature_id
+        WHERE a.addon_code = ANY($1::text[])
+          AND a.is_active = TRUE`,
+      [[...addonCodes]],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      addonCode: r.addon_code,
+      displayName: r.display_name,
+      moduleId: r.module_id,
+      featureId: r.feature_id,
+      featureKey: r.feature_key,
+      addonKind: r.addon_kind,
+      meterKey: r.meter_key,
+      grantQuantity: r.grant_quantity === null ? null : Number(r.grant_quantity),
+      priceCents: Number(r.price_cents),
+      currency: r.currency,
+      isActive: r.is_active,
+    }));
+  }
+
   async listActiveFeaturesByModuleId(
     moduleId: string,
     tx?: QueryExecutor,
