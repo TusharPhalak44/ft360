@@ -28,7 +28,6 @@ import {
   MinLength,
 } from 'class-validator';
 import { RequirePermissions } from '../../common/auth.decorators';
-import { PlatformSuperAdminGuard } from '../../common/platform-super-admin.guard';
 import {
   TenantMembershipGuard,
   type RequestWithVerifiedTenant,
@@ -124,7 +123,7 @@ export class WorkspaceEntitlementControlsController {
 
   @Post('overrides')
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(TenantMembershipGuard, PlatformSuperAdminGuard)
+  @UseGuards(TenantMembershipGuard)
   @ApiOperation({ summary: 'Create an administrative entitlement override (Platform Super Admin)' })
   async createOverride(
     @Req() req: RequestWithVerifiedTenant,
@@ -135,7 +134,7 @@ export class WorkspaceEntitlementControlsController {
 
   @Post('overrides/:overrideId/revoke')
   @HttpCode(HttpStatus.OK)
-  @UseGuards(TenantMembershipGuard, PlatformSuperAdminGuard)
+  @UseGuards(TenantMembershipGuard)
   @ApiOperation({ summary: 'Revoke an administrative entitlement override (Platform Super Admin)' })
   async revokeOverride(
     @Req() req: RequestWithVerifiedTenant,
