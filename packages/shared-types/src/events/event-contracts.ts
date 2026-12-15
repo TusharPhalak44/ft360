@@ -16,6 +16,16 @@ export const DOMAIN_EVENT_TYPES = {
   TENANT_INVITATION_EXPIRED_V1: 'tenant.invitation.expired.v1',
   TENANT_ROLE_ASSIGNED_V1: 'tenant.role.assigned.v1',
   PLATFORM_SYSTEM_PING_V1: 'platform.system.ping.v1',
+  PLATFORM_SUBSCRIPTION_CREATED_V1: 'platform.subscription.created.v1',
+  PLATFORM_SUBSCRIPTION_ACTIVATED_V1: 'platform.subscription.activated.v1',
+  PLATFORM_SUBSCRIPTION_RENEWED_V1: 'platform.subscription.renewed.v1',
+  PLATFORM_SUBSCRIPTION_UPGRADED_V1: 'platform.subscription.upgraded.v1',
+  PLATFORM_SUBSCRIPTION_DOWNGRADED_V1: 'platform.subscription.downgraded.v1',
+  PLATFORM_SUBSCRIPTION_CANCELLED_V1: 'platform.subscription.cancelled.v1',
+  PLATFORM_SUBSCRIPTION_ITEM_CANCELLED_V1: 'platform.subscription.item_cancelled.v1',
+  PLATFORM_SUBSCRIPTION_SUSPENDED_V1: 'platform.subscription.suspended.v1',
+  PLATFORM_SUBSCRIPTION_REACTIVATED_V1: 'platform.subscription.reactivated.v1',
+  PLATFORM_SUBSCRIPTION_EXPIRED_V1: 'platform.subscription.expired.v1',
 } as const;
 
 export type KnownDomainEventType =
@@ -73,6 +83,19 @@ export interface PlatformSystemPingPayload extends Record<string, unknown> {
   message: string;
 }
 
+export interface PlatformSubscriptionLifecyclePayload extends Record<string, unknown> {
+  subscriptionId: string;
+  planId: string;
+  previousStatus: string | null;
+  currentStatus: string;
+  entitlementVersion: number;
+  actorUserId?: string | null;
+  reason?: string | null;
+  moduleKeys?: string[];
+  itemId?: string | null;
+  moduleKey?: string | null;
+}
+
 export interface DomainEventPayloadMap {
   [DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_INVITED_V1]: TenantMembershipInvitedPayload;
   [DOMAIN_EVENT_TYPES.TENANT_MEMBERSHIP_ACTIVATED_V1]: TenantMembershipActivatedPayload;
@@ -82,6 +105,16 @@ export interface DomainEventPayloadMap {
   [DOMAIN_EVENT_TYPES.TENANT_INVITATION_EXPIRED_V1]: TenantInvitationExpiredPayload;
   [DOMAIN_EVENT_TYPES.TENANT_ROLE_ASSIGNED_V1]: TenantRoleAssignedPayload;
   [DOMAIN_EVENT_TYPES.PLATFORM_SYSTEM_PING_V1]: PlatformSystemPingPayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_CREATED_V1]: PlatformSubscriptionLifecyclePayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_ACTIVATED_V1]: PlatformSubscriptionLifecyclePayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_RENEWED_V1]: PlatformSubscriptionLifecyclePayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_UPGRADED_V1]: PlatformSubscriptionLifecyclePayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_DOWNGRADED_V1]: PlatformSubscriptionLifecyclePayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_CANCELLED_V1]: PlatformSubscriptionLifecyclePayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_ITEM_CANCELLED_V1]: PlatformSubscriptionLifecyclePayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_SUSPENDED_V1]: PlatformSubscriptionLifecyclePayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_REACTIVATED_V1]: PlatformSubscriptionLifecyclePayload;
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_EXPIRED_V1]: PlatformSubscriptionLifecyclePayload;
 }
 
 export type TypedDomainEventEnvelope<TEventType extends KnownDomainEventType> =
@@ -120,6 +153,31 @@ function validateRequiredString(
   if (!isNonEmptyString(payload[field])) {
     errors.push(`payload.${field} must be a non-empty string`);
   }
+}
+
+function validateSubscriptionLifecyclePayload(payload: Record<string, unknown>): string[] {
+  const errors: string[] = [];
+  validateRequiredUuid(payload, 'subscriptionId', errors);
+  validateRequiredUuid(payload, 'planId', errors);
+  validateRequiredString(payload, 'currentStatus', errors);
+  if (typeof payload.entitlementVersion !== 'number' || !Number.isInteger(payload.entitlementVersion) || payload.entitlementVersion < 1) {
+    errors.push('payload.entitlementVersion must be a positive integer');
+  }
+  return errors;
+}
+
+function makeSubscriptionEventContract<T extends KnownDomainEventType>(
+  eventType: T,
+  description: string,
+): EventContractDefinition<T> {
+  return {
+    eventType,
+    eventVersion: 1,
+    producerModule: 'platform-entitlements',
+    aggregateType: 'subscription',
+    description,
+    validatePayload: validateSubscriptionLifecyclePayload,
+  };
 }
 
 export const EVENT_CONTRACT_REGISTRY: Record<
@@ -248,6 +306,46 @@ export const EVENT_CONTRACT_REGISTRY: Record<
       return errors;
     },
   },
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_CREATED_V1]: makeSubscriptionEventContract(
+    DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_CREATED_V1,
+    'Emitted when a workspace subscription is created.',
+  ),
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_ACTIVATED_V1]: makeSubscriptionEventContract(
+    DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_ACTIVATED_V1,
+    'Emitted when a trialing or past-due subscription is activated.',
+  ),
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_RENEWED_V1]: makeSubscriptionEventContract(
+    DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_RENEWED_V1,
+    'Emitted when a workspace subscription renews for the next billing period.',
+  ),
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_UPGRADED_V1]: makeSubscriptionEventContract(
+    DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_UPGRADED_V1,
+    'Emitted when a workspace subscription is upgraded (plan, modules, limits, or add-ons).',
+  ),
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_DOWNGRADED_V1]: makeSubscriptionEventContract(
+    DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_DOWNGRADED_V1,
+    'Emitted when a workspace subscription is downgraded or scheduled for downgrade.',
+  ),
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_CANCELLED_V1]: makeSubscriptionEventContract(
+    DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_CANCELLED_V1,
+    'Emitted when a workspace subscription is cancelled.',
+  ),
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_ITEM_CANCELLED_V1]: makeSubscriptionEventContract(
+    DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_ITEM_CANCELLED_V1,
+    'Emitted when an individual module item on a subscription is cancelled.',
+  ),
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_SUSPENDED_V1]: makeSubscriptionEventContract(
+    DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_SUSPENDED_V1,
+    'Emitted when a workspace subscription is suspended.',
+  ),
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_REACTIVATED_V1]: makeSubscriptionEventContract(
+    DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_REACTIVATED_V1,
+    'Emitted when a suspended or pending-cancel subscription is reactivated.',
+  ),
+  [DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_EXPIRED_V1]: makeSubscriptionEventContract(
+    DOMAIN_EVENT_TYPES.PLATFORM_SUBSCRIPTION_EXPIRED_V1,
+    'Emitted when a subscription or trial expires.',
+  ),
 };
 
 export function isKnownDomainEventType(eventType: string): eventType is KnownDomainEventType {

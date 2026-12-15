@@ -64,6 +64,18 @@ export interface BillingEventReceipt {
   readonly inserted: boolean;
 }
 
+export interface SubscriptionHistoryRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly subscriptionId: string;
+  readonly eventType: string;
+  readonly previousState: Record<string, unknown> | null;
+  readonly newState: Record<string, unknown>;
+  readonly actorUserId: string | null;
+  readonly correlationId: string;
+  readonly createdAt: string;
+}
+
 export interface StoredEntitlementVersionRecord {
   readonly entitlementVersion: number;
   readonly subscriptionStatus: SubscriptionStatus | 'NONE';
@@ -538,5 +550,443 @@ export class SubscriptionRepository {
       status: existing.rows[0].status,
       inserted: false,
     };
+  }
+
+  async listSubscriptionsPaginated(
+    tx: QueryExecutor,
+    tenantId: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ items: SubscriptionRecord[]; total: number }> {
+    const [countRes, rowsRes] = await Promise.all([
+      tx.query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total FROM public.subscriptions WHERE tenant_id = $1`,
+        [tenantId],
+      ),
+      tx.query<{
+        id: string;
+        tenant_id: string;
+        plan_id: string;
+        status: SubscriptionStatus;
+        current_period_start: Date;
+        current_period_end: Date;
+        trial_ends_at: Date | null;
+        grace_ends_at: Date | null;
+        cancel_at_period_end: boolean;
+        cancelled_at: Date | null;
+        pending_plan_id: string | null;
+        version: number;
+      }>(
+        `SELECT id, tenant_id, plan_id, status, current_period_start, current_period_end,
+                trial_ends_at, grace_ends_at, cancel_at_period_end, cancelled_at,
+                pending_plan_id, version
+           FROM public.subscriptions
+          WHERE tenant_id = $1
+          ORDER BY created_at DESC
+          LIMIT $2 OFFSET $3`,
+        [tenantId, limit, offset],
+      ),
+    ]);
+    return {
+      items: rowsRes.rows.map((r) => ({
+        id: r.id,
+        tenantId: r.tenant_id,
+        planId: r.plan_id,
+        status: r.status,
+        currentPeriodStart: r.current_period_start.toISOString(),
+        currentPeriodEnd: r.current_period_end.toISOString(),
+        trialEndsAt: r.trial_ends_at ? r.trial_ends_at.toISOString() : null,
+        graceEndsAt: r.grace_ends_at ? r.grace_ends_at.toISOString() : null,
+        cancelAtPeriodEnd: r.cancel_at_period_end,
+        cancelledAt: r.cancelled_at ? r.cancelled_at.toISOString() : null,
+        pendingPlanId: r.pending_plan_id,
+        version: r.version,
+      })),
+      total: Number(countRes.rows[0]?.total ?? '0'),
+    };
+  }
+
+  async getSubscriptionById(
+    tx: QueryExecutor,
+    tenantId: string,
+    subscriptionId: string,
+    lockForUpdate = false,
+  ): Promise<SubscriptionRecord | null> {
+    const lockClause = lockForUpdate ? ' FOR UPDATE' : '';
+    const res = await tx.query<{
+      id: string;
+      tenant_id: string;
+      plan_id: string;
+      status: SubscriptionStatus;
+      current_period_start: Date;
+      current_period_end: Date;
+      trial_ends_at: Date | null;
+      grace_ends_at: Date | null;
+      cancel_at_period_end: boolean;
+      cancelled_at: Date | null;
+      pending_plan_id: string | null;
+      version: number;
+    }>(
+      `SELECT id, tenant_id, plan_id, status, current_period_start, current_period_end,
+              trial_ends_at, grace_ends_at, cancel_at_period_end, cancelled_at,
+              pending_plan_id, version
+         FROM public.subscriptions
+        WHERE tenant_id = $1
+          AND id = $2${lockClause}`,
+      [tenantId, subscriptionId],
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      id: r.id,
+      tenantId: r.tenant_id,
+      planId: r.plan_id,
+      status: r.status,
+      currentPeriodStart: r.current_period_start.toISOString(),
+      currentPeriodEnd: r.current_period_end.toISOString(),
+      trialEndsAt: r.trial_ends_at ? r.trial_ends_at.toISOString() : null,
+      graceEndsAt: r.grace_ends_at ? r.grace_ends_at.toISOString() : null,
+      cancelAtPeriodEnd: r.cancel_at_period_end,
+      cancelledAt: r.cancelled_at ? r.cancelled_at.toISOString() : null,
+      pendingPlanId: r.pending_plan_id,
+      version: r.version,
+    };
+  }
+
+  async upsertSubscriptionItem(
+    tx: QueryExecutor,
+    params: {
+      tenantId: string;
+      subscriptionId: string;
+      moduleId: string;
+      status: SubscriptionStatus;
+      seatLimit?: number | null;
+    },
+  ): Promise<string> {
+    const existing = await tx.query<{ id: string }>(
+      `SELECT id FROM public.subscription_items
+        WHERE tenant_id = $1 AND subscription_id = $2 AND module_id = $3
+        LIMIT 1`,
+      [params.tenantId, params.subscriptionId, params.moduleId],
+    );
+    if (existing.rows[0]) {
+      await tx.query(
+        `UPDATE public.subscription_items
+            SET status = $4,
+                seat_limit = COALESCE($5, seat_limit),
+                cancel_at_period_end = FALSE,
+                cancelled_at = NULL,
+                updated_at = NOW()
+          WHERE tenant_id = $1 AND id = $2 AND subscription_id = $3`,
+        [params.tenantId, existing.rows[0].id, params.subscriptionId, params.status, params.seatLimit ?? null],
+      );
+      return existing.rows[0].id;
+    }
+
+    const ins = await tx.query<{ id: string }>(
+      `INSERT INTO public.subscription_items (
+         tenant_id, subscription_id, module_id, status, seat_limit
+       ) VALUES ($1, $2, $3, $4, $5)
+       RETURNING id`,
+      [params.tenantId, params.subscriptionId, params.moduleId, params.status, params.seatLimit ?? null],
+    );
+    return ins.rows[0].id;
+  }
+
+  async cancelSubscriptionItemById(
+    tx: QueryExecutor,
+    tenantId: string,
+    subscriptionId: string,
+    itemId: string,
+    immediate: boolean,
+  ): Promise<{ cancelled: boolean; moduleId?: string; moduleKey?: string }> {
+    const res = await tx.query<{ module_id: string; module_key: string }>(
+      `UPDATE public.subscription_items si
+          SET status = CASE WHEN $4 THEN 'CANCELLED' ELSE si.status END,
+              cancel_at_period_end = TRUE,
+              cancelled_at = NOW(),
+              updated_at = NOW()
+         FROM public.module_catalog mc
+        WHERE si.tenant_id = $1
+          AND si.subscription_id = $2
+          AND si.id = $3
+          AND mc.id = si.module_id
+          AND si.status IN ('TRIALING', 'ACTIVE', 'PAST_DUE')
+        RETURNING si.module_id, mc.module_key`,
+      [tenantId, subscriptionId, itemId, immediate],
+    );
+    const row = res.rows[0];
+    return row ? { cancelled: true, moduleId: row.module_id, moduleKey: row.module_key } : { cancelled: false };
+  }
+
+  async activateSubscriptionAddon(
+    tx: QueryExecutor,
+    params: { tenantId: string; subscriptionId: string; addonId: string; quantity: number },
+  ): Promise<void> {
+    const existing = await tx.query<{ id: string }>(
+      `SELECT id FROM public.subscription_addons
+        WHERE tenant_id = $1 AND subscription_id = $2 AND addon_id = $3 AND status = 'ACTIVE'
+        LIMIT 1`,
+      [params.tenantId, params.subscriptionId, params.addonId],
+    );
+    if (existing.rows[0]) {
+      await tx.query(
+        `UPDATE public.subscription_addons SET quantity = $3, updated_at = NOW() WHERE tenant_id = $1 AND id = $2`,
+        [params.tenantId, existing.rows[0].id, params.quantity],
+      );
+      return;
+    }
+    await tx.query(
+      `INSERT INTO public.subscription_addons (tenant_id, subscription_id, addon_id, quantity, status)
+       VALUES ($1, $2, $3, $4, 'ACTIVE')`,
+      [params.tenantId, params.subscriptionId, params.addonId, params.quantity],
+    );
+  }
+
+  async cancelSubscriptionAddon(
+    tx: QueryExecutor,
+    tenantId: string,
+    subscriptionId: string,
+    addonId: string,
+  ): Promise<boolean> {
+    const res = await tx.query<{ id: string }>(
+      `UPDATE public.subscription_addons
+          SET status = 'CANCELLED', cancelled_at = NOW(), updated_at = NOW()
+        WHERE tenant_id = $1 AND subscription_id = $2 AND addon_id = $3 AND status = 'ACTIVE'
+        RETURNING id`,
+      [tenantId, subscriptionId, addonId],
+    );
+    return res.rows.length > 0;
+  }
+
+  async updateItemsStatusForSubscription(
+    tx: QueryExecutor,
+    tenantId: string,
+    subscriptionId: string,
+    nextStatus: SubscriptionStatus,
+    setCancelledAt = false,
+  ): Promise<void> {
+    await tx.query(
+      `UPDATE public.subscription_items
+          SET status = $3,
+              cancelled_at = CASE WHEN $4 THEN COALESCE(cancelled_at, NOW()) ELSE cancelled_at END,
+              updated_at = NOW()
+        WHERE tenant_id = $1
+          AND subscription_id = $2
+          AND status IN ('TRIALING', 'ACTIVE', 'PAST_DUE', 'SUSPENDED')`,
+      [tenantId, subscriptionId, nextStatus, setCancelledAt],
+    );
+  }
+
+  async cancelAllActiveAddonsForSubscription(
+    tx: QueryExecutor,
+    tenantId: string,
+    subscriptionId: string,
+  ): Promise<void> {
+    await tx.query(
+      `UPDATE public.subscription_addons
+          SET status = 'CANCELLED', cancelled_at = NOW(), updated_at = NOW()
+        WHERE tenant_id = $1 AND subscription_id = $2 AND status = 'ACTIVE'`,
+      [tenantId, subscriptionId],
+    );
+  }
+
+  async applySubscriptionLifecycleUpdate(
+    tx: QueryExecutor,
+    params: {
+      tenantId: string;
+      subscriptionId: string;
+      expectedVersion: number;
+      status?: SubscriptionStatus;
+      planId?: string;
+      pendingPlanId?: string | null;
+      currentPeriodStart?: Date;
+      currentPeriodEnd?: Date;
+      trialEndsAt?: Date | null;
+      graceEndsAt?: Date | null;
+      cancelAtPeriodEnd?: boolean;
+      cancelledAt?: Date | null;
+      actorUserId?: string | null;
+      correlationId: string;
+      eventType: string;
+      previousState: Record<string, unknown>;
+      newState: Record<string, unknown>;
+    },
+  ): Promise<SubscriptionRecord> {
+    const res = await tx.query<{
+      id: string;
+      tenant_id: string;
+      plan_id: string;
+      status: SubscriptionStatus;
+      current_period_start: Date;
+      current_period_end: Date;
+      trial_ends_at: Date | null;
+      grace_ends_at: Date | null;
+      cancel_at_period_end: boolean;
+      cancelled_at: Date | null;
+      pending_plan_id: string | null;
+      version: number;
+    }>(
+      `UPDATE public.subscriptions
+          SET status = COALESCE($4, status),
+              plan_id = COALESCE($5, plan_id),
+              pending_plan_id = CASE WHEN $6::boolean THEN $7::uuid ELSE pending_plan_id END,
+              current_period_start = COALESCE($8::timestamptz, current_period_start),
+              current_period_end = COALESCE($9::timestamptz, current_period_end),
+              trial_ends_at = CASE WHEN $10::boolean THEN $11::timestamptz ELSE trial_ends_at END,
+              grace_ends_at = CASE WHEN $12::boolean THEN $13::timestamptz ELSE grace_ends_at END,
+              cancel_at_period_end = COALESCE($14, cancel_at_period_end),
+              cancelled_at = CASE WHEN $15::boolean THEN $16::timestamptz ELSE cancelled_at END,
+              version = version + 1,
+              updated_at = NOW()
+        WHERE tenant_id = $1
+          AND id = $2
+          AND version = $3
+        RETURNING id, tenant_id, plan_id, status, current_period_start, current_period_end,
+                  trial_ends_at, grace_ends_at, cancel_at_period_end, cancelled_at,
+                  pending_plan_id, version`,
+      [
+        params.tenantId,
+        params.subscriptionId,
+        params.expectedVersion,
+        params.status ?? null,
+        params.planId ?? null,
+        params.pendingPlanId !== undefined,
+        params.pendingPlanId ?? null,
+        params.currentPeriodStart ? params.currentPeriodStart.toISOString() : null,
+        params.currentPeriodEnd ? params.currentPeriodEnd.toISOString() : null,
+        params.trialEndsAt !== undefined,
+        params.trialEndsAt ? params.trialEndsAt.toISOString() : null,
+        params.graceEndsAt !== undefined,
+        params.graceEndsAt ? params.graceEndsAt.toISOString() : null,
+        params.cancelAtPeriodEnd ?? null,
+        params.cancelledAt !== undefined,
+        params.cancelledAt ? params.cancelledAt.toISOString() : null,
+      ],
+    );
+
+    const r = res.rows[0];
+    if (!r) {
+      throw new ConflictException({
+        code: 'SUBSCRIPTION_VERSION_CONFLICT',
+        message: 'Subscription was modified concurrently; refresh and retry.',
+      });
+    }
+
+    await tx.query(
+      `INSERT INTO public.subscription_history (
+         tenant_id, subscription_id, event_type, previous_state, new_state, actor_user_id, correlation_id
+       ) VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7)`,
+      [
+        params.tenantId,
+        params.subscriptionId,
+        params.eventType,
+        JSON.stringify(params.previousState),
+        JSON.stringify({ ...params.newState, version: r.version }),
+        params.actorUserId ?? null,
+        params.correlationId,
+      ],
+    );
+
+    return {
+      id: r.id,
+      tenantId: r.tenant_id,
+      planId: r.plan_id,
+      status: r.status,
+      currentPeriodStart: r.current_period_start.toISOString(),
+      currentPeriodEnd: r.current_period_end.toISOString(),
+      trialEndsAt: r.trial_ends_at ? r.trial_ends_at.toISOString() : null,
+      graceEndsAt: r.grace_ends_at ? r.grace_ends_at.toISOString() : null,
+      cancelAtPeriodEnd: r.cancel_at_period_end,
+      cancelledAt: r.cancelled_at ? r.cancelled_at.toISOString() : null,
+      pendingPlanId: r.pending_plan_id,
+      version: r.version,
+    };
+  }
+
+  async recordSubscriptionHistory(
+    tx: QueryExecutor,
+    params: {
+      tenantId: string;
+      subscriptionId: string;
+      eventType: string;
+      previousState: Record<string, unknown> | null;
+      newState: Record<string, unknown>;
+      actorUserId?: string | null;
+      correlationId: string;
+    },
+  ): Promise<void> {
+    await tx.query(
+      `INSERT INTO public.subscription_history (
+         tenant_id, subscription_id, event_type, previous_state, new_state, actor_user_id, correlation_id
+       ) VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7)`,
+      [
+        params.tenantId,
+        params.subscriptionId,
+        params.eventType,
+        params.previousState ? JSON.stringify(params.previousState) : null,
+        JSON.stringify(params.newState),
+        params.actorUserId ?? null,
+        params.correlationId,
+      ],
+    );
+  }
+
+  async findHistoryByIdempotencyKey(
+    tx: QueryExecutor,
+    tenantId: string,
+    subscriptionId: string,
+    eventType: string,
+    idempotencyKey: string,
+  ): Promise<boolean> {
+    const res = await tx.query<{ id: string }>(
+      `SELECT id FROM public.subscription_history
+        WHERE tenant_id = $1
+          AND subscription_id = $2
+          AND event_type = $3
+          AND new_state ->> 'idempotencyKey' = $4
+        LIMIT 1`,
+      [tenantId, subscriptionId, eventType, idempotencyKey],
+    );
+    return res.rows.length > 0;
+  }
+
+  async listSubscriptionHistory(
+    tx: QueryExecutor,
+    tenantId: string,
+    subscriptionId: string,
+    limit = 20,
+    offset = 0,
+  ): Promise<SubscriptionHistoryRecord[]> {
+    const res = await tx.query<{
+      id: string;
+      tenant_id: string;
+      subscription_id: string;
+      event_type: string;
+      previous_state: Record<string, unknown> | null;
+      new_state: Record<string, unknown>;
+      actor_user_id: string | null;
+      correlation_id: string;
+      created_at: Date;
+    }>(
+      `SELECT id, tenant_id, subscription_id, event_type, previous_state, new_state,
+              actor_user_id, correlation_id, created_at
+         FROM public.subscription_history
+        WHERE tenant_id = $1 AND subscription_id = $2
+        ORDER BY created_at DESC
+        LIMIT $3 OFFSET $4`,
+      [tenantId, subscriptionId, limit, offset],
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      subscriptionId: r.subscription_id,
+      eventType: r.event_type,
+      previousState: r.previous_state,
+      newState: r.new_state,
+      actorUserId: r.actor_user_id,
+      correlationId: r.correlation_id,
+      createdAt: r.created_at.toISOString(),
+    }));
   }
 }
